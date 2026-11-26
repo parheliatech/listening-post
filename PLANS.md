@@ -74,7 +74,7 @@ Status: v2 (2026-11-25) · Implements `SPEC.md` v2 · Previous alternatives anal
 - STT (faster-whisper + Silero VAD) in `listen`; DX cluster + PSKReporter read.
 - **Exit:** acceptance criterion 4 enforced in CI; each experimental decoder has a measured CER.
 
-**Status: mostly done 2026-11-26.** Exit criteria met: classifier accuracy per SNR bucket and every decoder's CER floor are enforced in CI; every experimental decoder has a measured CER curve. 121 tests green offline (2 skip until multimon-ng/direwolf are installed). 26 tools.
+**Status: mostly done 2026-11-26.** Exit criteria met: classifier accuracy per SNR bucket and every decoder's CER floor are enforced in CI; every experimental decoder has a measured CER curve. 121 tests green offline (2 skip until multimon-ng/direwolf are installed). 27 tools.
 - **No 3.12 pin needed:** ctranslate2/onnxruntime/faster-whisper ship cp314 wheels. STT runs on CPU (the P100 GPUs are not usable by this ctranslate2 build); 20 s of NOAA WX transcribes in ~12 s.
 - **CW rewritten** (offline matched filter + speed search): error-free to −9 dB at 12/20/30 WPM (was −3 dB).
 - **WSPR (native, stable):** −25 dB with two overlapping signals synthetically; off-air 20 m slot from ZL1ROT decoded W3DVX FN11 23 and VK4ATV QH03 23, with W3DVX's licence grid (FN11lg) as the independent check.
