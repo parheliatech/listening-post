@@ -83,3 +83,31 @@ def test_decode_auto_without_runnable_decoder(app):
     s = ok(r)
     assert s["state"] == "failed" and s["error"]["error"] == "decoder_missing", s
     assert s["error"]["details"]["classification"] == "DMR"  # it says what the signal is and what would decode it
+
+
+def test_correlate_ft8_across_two_stations(app):
+    """Two stations decoding the same slot (the Kiwi recording replayed on two file stations) link by content."""
+    from pathlib import Path
+    kiwi = str(Path(__file__).parent / "fixtures" / "kiwi" / "ft8_zl1rot_7074k_20261126T155545Z.cf32")
+    r = call(app, ("station_open", {"kind": "file", "params": {"path": kiwi}, "task": "rx A"}),
+             ("station_open", {"kind": "file", "params": {"path": kiwi}, "task": "rx B"}),
+             ("decode", {"station": "st-1", "freq": 7_074_000, "decoder": "ft8"}),
+             ("decode", {"station": "st-2", "freq": 7_074_000, "decoder": "ft8"}),
+             ("correlate_signals", {"stations": ["st-1", "st-2"]}))
+    res = ok(r[-1])
+    msgs = {link["content"] for link in res["content_links"]}
+    assert "I4OQA VA7QI CO70" in msgs and len(msgs) >= 15
+    link = next(x for x in res["content_links"] if x["content"] == "I4OQA VA7QI CO70")
+    assert link["stations"] == ["st-1", "st-2"] and link["decoder"] == "ft8"
+    assert "virtual clocks" in res["note"] and res["event"].startswith("ev-")
+
+
+def test_compare_stations(app):
+    r = call(app, ("station_open", {"kind": "sim"}),
+             ("station_open", {"kind": "sim", "params": {"noise_db": -52}}),  # a deafer receiver
+             ("compare_stations", {"stations": ["st-1", "st-2"], "start": "144M", "stop": "147M"}))
+    res = ok(r[-1])["result"]
+    per = res["stations"]
+    assert per["st-1"]["signals"] >= per["st-2"]["signals"] and per["st-1"]["best_on_shared"] >= 1
+    voice = next(s for s in res["signals"] if abs(s["freq_hz"] - 146.52e6) < 5e3)
+    assert set(voice["heard_by"]) == {"st-1", "st-2"} and voice["best_station"] == "st-1"

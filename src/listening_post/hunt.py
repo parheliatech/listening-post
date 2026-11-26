@@ -188,7 +188,11 @@ def run_decoders(events: EventStore, t: Target, decoders: list[registry.Decoder]
         ev = events.add("decode", station=t.station.handle, task=t.station.task, t_start=t0 if src.realtime else None,
                         f_center=t.freq_hz, bandwidth=t.bandwidth_hz, confirmed=ok,
                         summary=f"{d.name}: {res.text[:120]}" if res.text else f"{d.name}: nothing",
+                        t_end=(t0 + dur) if src.realtime else None,
                         payload={**res.to_dict(), "dial_hz": dial_hz, "duration_s": dur,
+                                 **({"slot_start": round(t0 + lead, 3), "slot_s": d.slot_s,
+                                     "slot_index": int(round((t0 + lead) / d.slot_s)),
+                                     "clock": "utc" if src.realtime else "virtual"} if d.slot_s else {}),
                                  **({"clip_ratio": ch.clip_ratio} if ch else {})}, parent=t.parent)
         attempts.append({"event": ev, "decoder": d.name, "valid": res.valid, "confirmed": ok,
                          "validation": res.validation, "stability": d.stability, "dial_hz": dial_hz,

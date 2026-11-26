@@ -12,7 +12,9 @@ import numpy as np
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
-from listening_post import bandplan, capture, dsp, hunt
+from listening_post import bandplan, capture, correlate, dsp, geo, hunt
+from listening_post.directory import Directory
+from listening_post.lookups import Lookups
 from listening_post.config import Config
 from listening_post.decoders import registry
 from listening_post.errors import BadParam, CapabilityMissing, DecoderMissing, EtiquetteLimit, LPError
@@ -40,13 +42,22 @@ class App:
     events: EventStore
     jobs: JobManager
     stations: StationManager
+    directory: Directory
+    lookups: Lookups
 
     @classmethod
-    def create(cls, cfg: Config | None = None, db_path: str | None = None) -> "App":
+    def create(cls, cfg: Config | None = None, db_path: str | None = None, *, fetch=None,
+               cty_text: str | None = None) -> "App":
+        """fetch/cty_text replace network access (tests)."""
         cfg = cfg or Config()
         cfg.ensure_dirs()
         events = EventStore(db_path or cfg.db_path)
-        return cls(cfg, events, JobManager(), StationManager(cfg, events))
+        return cls(cfg, events, JobManager(), StationManager(cfg, events),
+                   Directory(cfg.data_dir / "directory.sqlite", cfg.client_name, fetch=fetch),
+                   Lookups(cfg.data_dir, cfg.client_name, fetch=fetch, cty_text=cty_text))
+
+    def qth(self) -> tuple[float, float] | None:
+        return geo.parse_position(self.cfg.qth) if self.cfg.qth else None
 
     def run_job(self, kind: str, params: dict, fn, wait_s: float | None) -> dict:
         job = self.jobs.submit(kind, params, fn)
@@ -324,6 +335,63 @@ def build_server(app: App | None = None) -> tuple[MCPServer, App]:
 
         return app.run_job("survey", {"station": station, "start": p.start_hz, "stop": p.stop_hz}, work, wait_s)
 
+    # ---------------------------------------------------------------- multi-station
+    @mcp.tool(annotations=RO)
+    @safe
+    def correlate_signals(stations: list[str], window_s: float = 900, freq_tol_hz: float = 2_000) -> dict[str, Any]:
+        """Link what several stations heard. Decoded content first: the same FT8 message in the same 15 s slot
+        (or the same decoded text line) on two stations is one transmission, with per-station SNR. Then
+        detections at the same frequency (within freq_tol_hz) at overlapping times. Reads the event log only:
+        decode/scan on each station first. Logged as a correlation event."""
+        if len(stations) < 2:
+            raise BadParam("give at least two stations")
+        res = correlate.correlate(app.events, stations, window_s, freq_tol_hz)
+        res["event"] = app.events.add("correlation", summary=res["summary"],
+                                      payload={k: v for k, v in res.items() if k != "event"})
+        return res
+
+    @mcp.tool()
+    @safe
+    def compare_stations(stations: list[str], start: str | float, stop: str | float, dwell_s: float = 0.5,
+                         snr_min_db: float = 6.0, wait_s: float | None = None) -> dict[str, Any]:
+        """Scan the same range on several stations at once and line up the detections: who hears what, SNR per
+        station (relative to its own floor), signals unique to one station, and per-station coverage."""
+        if len(stations) < 2:
+            raise BadParam("give at least two stations")
+        sts = [S.get(h) for h in stations]
+        p = ScanParams(parse_freq(start, field="start"), parse_freq(stop, field="stop"), dwell_s=float(dwell_s),
+                       snr_min_db=float(snr_min_db))
+
+        def work(job: Job) -> dict:
+            import threading
+            results: dict[str, Any] = {}
+
+            def one(st):
+                try:
+                    results[st.handle] = _record_scan(app, st, p, _scan(st, p, None))
+                except Exception as e:  # one station failing should not hide the others
+                    results[st.handle] = e
+            threads = [threading.Thread(target=one, args=(st,), daemon=True) for st in sts]
+            for t in threads:
+                t.start()
+            for t in threads:
+                while t.is_alive():
+                    t.join(0.5)
+                    job.check()
+            errors = {h: (r.to_dict() if isinstance(r, LPError) else {"error": "internal", "message": str(r)})
+                      for h, r in results.items() if isinstance(r, Exception)}
+            ok_scans = {h: r for h, r in results.items() if not isinstance(r, Exception)}
+            if len(ok_scans) < 2:
+                raise LPError(f"fewer than two stations completed the scan: {errors}")
+            out = correlate.compare(ok_scans)
+            out["scans"] = {h: r["scan"] for h, r in ok_scans.items()}
+            if errors:
+                out["errors"] = errors
+            return out
+
+        return app.run_job("compare_stations", {"stations": stations, "start": p.start_hz, "stop": p.stop_hz},
+                           work, wait_s)
+
     # ---------------------------------------------------------------- knowledge / log
     @mcp.tool(annotations=RO)
     @safe
@@ -338,6 +406,53 @@ def build_server(app: App | None = None) -> tuple[MCPServer, App]:
             out["confirmed_here"] = [{"event": e["handle"], "kind": e["kind"], "summary": e["summary"],
                                       "t": e["t_start"]} for e in recent]
         return out
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True))
+    @safe
+    def find_receivers(freq: str | float | None = None, near: str | None = None, kind: str | None = "kiwisdr",
+                       gps: bool = False, tdoa: bool = False, free: bool = False, text: str | None = None,
+                       limit: int = 10, ping: int = 0, refresh: bool = False) -> dict[str, Any]:
+        """Public receivers from the KiwiSDR list and receiverbook.de, nearest first. near: 'lat,lon' or a
+        locator (defaults to LP_QTH). kind: kiwisdr | openwebrx | websdr | None for all. gps: GPS-locked with
+        fixes; tdoa: TDoA-enabled; free: a free slot now. Receivers whose operator disallows API clients are left
+        out. ping=N checks the first N with a rate-limited status request. The list is cached for an hour."""
+        info = app.directory.refresh(force=refresh)
+        pos = geo.parse_position(near) if near else app.qth()
+        rows = app.directory.find(near=pos, freq_hz=parse_freq(freq) if freq is not None else None, kind=kind,
+                                  gps=gps, tdoa=tdoa, free=free, text=text, limit=limit)
+        for r in rows[: max(0, min(ping, 10))]:
+            r["ping"] = app.directory.ping(r["url"])
+        out = {"receivers": rows, "count": len(rows), "directory": info}
+        if pos is None:
+            out["note"] = "no position given and LP_QTH unset: not sorted by distance"
+        return out
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True))
+    @safe
+    def lookup_callsign(call: str, online: bool = True) -> dict[str, Any]:
+        """DXCC entity, zones and continent from the offline prefix table (AD1C cty.dat), plus the licence
+        record from HamDB or Callook (US) when online. States which source answered. With LP_QTH set, adds
+        short/long-path bearing and distance to the station's grid (or the entity centre)."""
+        res = app.lookups.lookup(call, online=online)
+        here = app.qth()
+        lic = res.get("licence") or {}
+        there = ((lic["lat"], lic["lon"]) if lic.get("lat") is not None else
+                 (res["dxcc"]["lat"], res["dxcc"]["lon"]) if res.get("dxcc") else None)
+        if here and there:
+            res["path"] = {**geo.path(here, there), "to": "licence location" if lic.get("lat") is not None else "entity centre"}
+        return res
+
+    @mcp.tool(annotations=RO)
+    @safe
+    def great_circle(to: str, frm: str | None = None) -> dict[str, Any]:
+        """Short- and long-path bearing and distance between two positions ('lat,lon' or Maidenhead locator,
+        e.g. an FT8 grid). frm defaults to LP_QTH."""
+        a = geo.parse_position(frm) if frm else app.qth()
+        if a is None:
+            raise BadParam("no origin: pass frm or set LP_QTH")
+        b = geo.parse_position(to)
+        return {"from": {"lat": round(a[0], 4), "lon": round(a[1], 4), "grid": geo.latlon_to_locator(*a)},
+                "to": {"lat": round(b[0], 4), "lon": round(b[1], 4), "grid": geo.latlon_to_locator(*b)}, **geo.path(a, b)}
 
     @mcp.tool(annotations=RO)
     @safe
