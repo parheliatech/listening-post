@@ -12,7 +12,11 @@ dependencies = [
     "numpy>=1.26",
     "scipy>=1.11",
     "websockets>=12",
+    "mcp>=2.3",
 ]
+
+[project.scripts]
+listening-post = "listening_post.server:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]

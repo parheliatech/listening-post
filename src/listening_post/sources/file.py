@@ -66,6 +66,16 @@ class FileSource(Source):
     def tune(self, center_hz: int) -> int:
         return self.center_hz  # fixed centre; tools tune inside the recorded span
 
+    def clock(self) -> float:
+        return self._pos / self.caps.sample_rate
+
+    def wait_until(self, t: float) -> None:
+        pass  # replay: decode whatever the file holds from the current position
+
+    @property
+    def realtime(self) -> bool:
+        return False
+
     def _take(self, arr: np.ndarray, n: int) -> np.ndarray:
         out = []
         while n > 0:

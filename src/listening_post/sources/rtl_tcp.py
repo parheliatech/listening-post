@@ -179,9 +179,12 @@ class RtlTcpSource(Source):
         skip = self.settle_samples() if self._need_settle else 0
         self._need_settle = False
         x = self._ring.capture(n, timeout_s + (n + skip) / self.fs, skip=skip)
-        tail = (x.view(np.float32) * 127.5 + 127.5)
-        self.last_clip_ratio = float(np.mean((tail <= 1) | (tail >= 254)))
+        self._on_samples(x)
         return x
+
+    def _on_samples(self, x: np.ndarray) -> None:
+        raw = x.view(np.float32) * 127.5 + 127.5
+        self.last_clip_ratio = float(np.mean((raw <= 1) | (raw >= 254)))
 
     def status(self) -> dict:
         d = super().status()

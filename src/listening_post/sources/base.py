@@ -45,6 +45,7 @@ class SampleRing:
         self._w = 0  # absolute number of samples ever written
         self._cond = threading.Condition()
         self.dropped = 0
+        self.last_end = 0  # absolute index just past the most recent capture/read
         self._failure: Exception | None = None
 
     def fail(self, exc: Exception) -> None:
@@ -89,6 +90,30 @@ class SampleRing:
             if self._w - start > self._cap:
                 raise Timeout("capture overrun: reader fell behind the ring", hint="retry with a shorter duration")
             idx = np.arange(start, end) % self._cap
+            self.last_end = end
+            return self._buf[idx].copy()
+
+    def read_at(self, start: int, n: int, timeout_s: float) -> np.ndarray:
+        """Samples [start, start+n) by absolute index, waiting for them if needed. Used to continue
+        a capture without gaps (`Source.stream_iq`)."""
+        if n > self._cap:
+            raise ValueError(f"read of {n} samples exceeds ring capacity {self._cap}")
+        end = start + n
+        with self._cond:
+            deadline = time.monotonic() + timeout_s
+            while self._w < end:
+                if self._failure is not None:
+                    raise self._failure
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise Timeout(f"source stalled: {max(0, self._w - start)}/{n} samples in {timeout_s:.1f}s",
+                                  hint="the source may be stalled or disconnected; check station_status")
+                self._cond.wait(left)
+            if self._w - start > self._cap:
+                raise Timeout("capture overrun: processing fell behind the source",
+                              hint="retry with a shorter duration or a lower sample rate")
+            idx = np.arange(start, end) % self._cap
+            self.last_end = end
             return self._buf[idx].copy()
 
 
@@ -126,6 +151,45 @@ class Source(ABC):
 
     def capture_audio(self, n: int, timeout_s: float = 10.0) -> np.ndarray:
         raise CapabilityMissing(f"{self.caps.kind} does not provide demodulated audio")
+
+    def stream_iq(self, total: int, chunk: int, timeout_s: float = 10.0):
+        """Yield `total` contiguous I/Q samples in chunks of `chunk` (the last may be shorter).
+
+        Ring-backed sources continue from the end of the previous chunk by absolute index, so
+        processing time between chunks never drops samples; others capture sequentially, which is
+        contiguous for replay and simulated sources."""
+        ring: SampleRing | None = getattr(self, "_ring", None)
+        left = int(total)
+        first = True
+        while left > 0:
+            k = min(chunk, left)
+            if first or ring is None:
+                x = self.capture_iq(k, timeout_s)
+                first = False
+            else:
+                x = ring.read_at(ring.last_end, k, timeout_s + k / self.caps.sample_rate)
+                self._on_samples(x)
+            left -= len(x)
+            yield x
+            if len(x) < k:  # non-looping file ran out
+                return
+
+    def _on_samples(self, x: np.ndarray) -> None:
+        """Hook for per-block bookkeeping (clip ratio) on streamed samples."""
+
+    def clock(self) -> float:
+        """Time of the next sample, seconds. Wall clock for live sources; stream time for virtual ones."""
+        return time.time()
+
+    def wait_until(self, t: float) -> None:
+        """Let the stream reach time `t` (on this source's clock) before the next capture."""
+        dt = t - self.clock()
+        if dt > 0:
+            time.sleep(dt)
+
+    @property
+    def realtime(self) -> bool:
+        return True
 
     def wideband_spectrum(self, start_hz: int, stop_hz: int, frames: int, timeout_s: float = 20.0):
         raise CapabilityMissing(f"{self.caps.kind} has no wideband spectrum stream")

@@ -127,6 +127,16 @@ class SimSource(Source):
         self.gain_db = None if gain_db is None else self.nearest_gain(gain_db)
         return self.gain_db
 
+    def clock(self) -> float:
+        return self._t / self.fs
+
+    def wait_until(self, t: float) -> None:
+        self._t = max(self._t, int(round(t * self.fs)))  # virtual time: skip ahead without rendering
+
+    @property
+    def realtime(self) -> bool:
+        return False
+
     def spur_freqs(self) -> list[float]:
         return [k * 28_800_000 for k in range(1, 62)] if self.spurs else []
 
@@ -142,7 +152,8 @@ class SimSource(Source):
             if abs(off) > half + bw:
                 continue
             x += self._render(s, t, off)
-        noise_amp = 10 ** (self.noise_db / 20) / np.sqrt(2)
+        # noise_db is total power over 2.4 MHz; keep the density fixed when the sample rate differs
+        noise_amp = 10 ** (self.noise_db / 20) * np.sqrt(fs / 2_400_000) / np.sqrt(2)
         x += noise_amp * (self._rng.standard_normal(n) + 1j * self._rng.standard_normal(n))
         g = 10 ** ((self.gain_db if self.gain_db is not None else 29.7) / 20)
         x *= g
