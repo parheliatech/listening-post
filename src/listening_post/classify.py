@@ -16,7 +16,7 @@ import yaml
 
 WEIGHTS = {"bw": 2.0, "envelope": 1.5, "carrier": 1.5, "sideband": 1.5, "voice": 3.0, "tones": 2.0, "shift": 2.0,
            "spacing": 2.0, "rate": 3.0, "psk": 2.5, "ofdm": 3.0, "ofdm_spacing": 1.5, "chirp": 4.0,
-           "audio_tones": 3.0, "burst_s": 1.5, "period_s": 1.5, "voice_mode": 2.5, "burst_envelope": 1.5}
+           "audio_tones": 3.0, "burst_s": 1.5, "period_s": 1.5, "voice_mode": 2.5, "burst_envelope": 1.5, "peaks": 2.0}
 CONFIDENT = 0.55  # feature score needed for a confident identification
 PRIOR_IN, PRIOR_OUT = 0.08, -0.12  # far out of its usual bands is real evidence against a mode
 VOICE_TRUE, VOICE_FALSE = 0.65, 0.45
@@ -59,7 +59,7 @@ def measured(feats: dict) -> dict:
         ranked = sorted(((sc, md) for md, sc in bm.items() if sc is not None), reverse=True)
         if len(ranked) == 1 or ranked[0][0] - ranked[1][0] >= 0.15:
             vm = ranked[0][1]  # the demodulation that makes it speech, when it clearly beats the others
-    m = {"voice_mode": vm, "bw": sp.get("bw_occupied_hz"), "envelope": env.get("envelope"), "carrier": sp.get("carrier"),
+    m = {"voice_mode": vm, "peaks": sp.get("spectral_peaks"), "bw": sp.get("bw_occupied_hz"), "envelope": env.get("envelope"), "carrier": sp.get("carrier"),
          "sideband": side, "voice": voice, "voice_score": vs, "tones": tones,
          "shift": fr.get("shift_hz") if tones == 2 else None,
          "spacing": fr.get("tone_spacing_hz") if (tones or 0) >= 2 else None,
@@ -121,6 +121,9 @@ def _score_one(sig: dict, m: dict, freq_hz: float | None) -> dict:
         else:
             add("voice", 1.0 if m["voice"] == sig["voice"] else -1.0,
                 f"speech-like audio {'yes' if m['voice'] else 'no'} (score {m['voice_score']:.2f})")
+    if "peaks" in sig and m["peaks"] is not None:
+        lo, hi = sig["peaks"]
+        add("peaks", 1.0 if lo <= m["peaks"] <= hi else -1.0, f"{m['peaks']} distinct spectral peaks vs {lo}–{hi}")
     if "burst_envelope" in sig and m["burst_envelope"]:
         add("burst_envelope", 1.0 if m["burst_envelope"] == sig["burst_envelope"] else -1.0,
             f"envelope inside bursts {m['burst_envelope']} (expected {sig['burst_envelope']})")

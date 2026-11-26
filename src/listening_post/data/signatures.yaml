@@ -16,6 +16,7 @@
 #   psk          PSK order from the x^k line test (2, 4, 8)
 #   ofdm         true; ofdm_spacing [min, max] Hz
 #   chirp        true
+#   peaks        [min, max] distinct narrow spectral peaks in the channel (several signals at once)
 #   audio_tones  tones expected in the demodulated audio, Hz (subcarrier modes)
 #   burst_s      [min, max] burst length; period_s [min, max] burst repetition
 #   burst_envelope  constant | varying   (inside bursts: steady packet vs keyed pulses)
@@ -62,6 +63,9 @@
 - {name: FT8, class: data, bw: [40, 3200], envelope: [constant, on_off], tones: [1, 8], spacing: [5.5, 7], rate: [6.25], burst_s: [12, 13.5], period_s: [14.5, 15.5],
    bands_mhz: [[1.84, 1.843], [3.573, 3.576], [5.357, 5.36], [7.074, 7.077], [10.136, 10.139], [14.074, 14.077], [18.1, 18.103], [21.074, 21.077], [24.915, 24.918], [28.074, 28.077], [50.313, 50.316], [144.174, 144.177]],
    decoders: [ft8]}
+- {name: FT8 activity (several signals), class: data, bw: [400, 3500], envelope: [varying, on_off, constant], peaks: [4, 40],
+   bands_mhz: [[1.84, 1.843], [3.573, 3.576], [5.357, 5.36], [7.074, 7.077], [10.136, 10.139], [14.074, 14.077], [18.1, 18.103], [21.074, 21.077], [24.915, 24.918], [28.074, 28.077], [50.313, 50.316], [144.174, 144.177]],
+   decoders: [ft8], source: a busy FT8 sub-band measured as one channel}
 - {name: FT4, class: data, bw: [80, 3200], envelope: [constant, on_off], tones: [1, 4], spacing: [20, 27], rate: [23.4], burst_s: [4.5, 5.5], period_s: [7.3, 7.7],
    bands_mhz: [[3.575, 3.578], [7.0475, 7.0505], [10.14, 10.143], [14.08, 14.083], [21.14, 21.143], [28.18, 28.183]]}
 - {name: JS8, class: data, bw: [40, 3200], envelope: [constant, on_off], tones: [1, 8], spacing: [5.5, 7], rate: [6.25],

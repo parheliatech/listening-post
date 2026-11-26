@@ -74,6 +74,16 @@ Status: v2 (2026-11-25) · Implements `SPEC.md` v2 · Previous alternatives anal
 - STT (faster-whisper + Silero VAD) in `listen`; DX cluster + PSKReporter read.
 - **Exit:** acceptance criterion 4 enforced in CI; each experimental decoder has a measured CER.
 
+**Status: mostly done 2026-11-26.** Exit criteria met: classifier accuracy per SNR bucket and every decoder's CER floor are enforced in CI; every experimental decoder has a measured CER curve. 121 tests green offline (2 skip until multimon-ng/direwolf are installed). 26 tools.
+- **No 3.12 pin needed:** ctranslate2/onnxruntime/faster-whisper ship cp314 wheels. STT runs on CPU (the P100 GPUs are not usable by this ctranslate2 build); 20 s of NOAA WX transcribes in ~12 s.
+- **CW rewritten** (offline matched filter + speed search): error-free to −9 dB at 12/20/30 WPM (was −3 dB).
+- **WSPR (native, stable):** −25 dB with two overlapping signals synthetically; off-air 20 m slot from ZL1ROT decoded W3DVX FN11 23 and VK4ATV QH03 23, with W3DVX's licence grid (FN11lg) as the independent check.
+- **Experimental:** Olivia 8/250 / 16/500 / 32/1000 (clean to −12 / −12 / −9 dB), NAVTEX/SITOR-B with message parser (−3 dB), PACTOR I (−3 dB). Measured only against the vendored encoder's audio, so they stay experimental under the promotion rule.
+- **Adapters:** multimon-ng (POCSAG/FLEX/EAS/DTMF/AFSK), direwolf, rtl_433 (fed 250 kS/s I/Q, no device hand-off); tested with fake executables until installed (`sudo apt install multimon-ng rtl-433 direwolf`).
+- **Spots:** DX Summit, PSKReporter, `dx_consensus`.
+- **Corpus:** off-air recordings now classified in CI (Kiwi FT8 slot, NOAA voice, WSPR). A busy FT8 sub-band is many signals at once; it needed its own signature (peak count), which the simulator corpus never exercised.
+- **Not done:** JS8 (no reference to validate packing against); off-air NAVTEX reference (two attempts hit quiet slots, and one receiver started refusing repeated connections); fldigi-generated Olivia/PACTOR references; adapters for dsd-fme, readsb, AIS-catcher, acarsdec, dumpvdl2 (not packaged for Ubuntu 26.04; listed with build hints).
+
 ## Phase 3.5 — GPS-timed TDoA (3–4 days)
 
 - `tdoa_plan` (GPS-locked, TDoA-enabled KiwiSDRs, geometry + slot availability), `tdoa_capture` (common GPS-second start, stale-fix rejection, ≤30 s, synchronized disconnect, cooldown).

@@ -27,12 +27,14 @@ decodes, you interpret. Never state what a signal *is* without a decode or measu
 | `analyze_signal(target=sig-N \| st+freq)` | features: bandwidth, carrier, sideband, envelope, bursts, FSK tones/shift, symbol rate, PSK order, OFDM, chirp, speech (and under which demodulation) |
 | `classify_signal(target)` | top-3 modes with matched / mismatched evidence; `unidentified: true` when nothing is confident |
 | `suggest_decoders(target)` | decoders for the classification + band plan, with install state |
-| `decode(target \| st+freq, decoder=auto)` | `ft8`, `cw`, `rtty`, `psk31`, `afsk1200`; auto classifies first; FT8 waits for the next 15 s slot |
+| `decode(target \| st+freq, decoder=auto)` | stable: `ft8`, `wspr`, `cw`, `rtty`, `psk31`, `afsk1200`, plus `multimon-ng`, `direwolf`, `rtl_433` when installed; experimental: `olivia`, `navtex`, `pactor1`. auto classifies first; FT8 waits for the next 15 s slot, WSPR for the next even minute |
 | `decode_many(st, targets \| freqs, plan_only)` | several signals, fewest captures: signals that fit the station's bandwidth share one I/Q stream |
 | `survey(st, start, stop, budget_s)` | scan → classify every signal → decode the confident ones (grouped) → inventory |
 | `compare_stations([st…], start, stop)` | same range on several receivers: who hears what, SNR per station |
 | `correlate_signals([st…])` | same decoded message in the same slot across stations; co-located detections |
-| `listen(st, freq, mode, duration_s)` | WAV in the data dir + level stats |
+| `listen(st, freq, mode, duration_s, transcribe)` | WAV in the data dir + level stats; transcript of speech (auto) |
+| `dx_spots(band, call, mode)`, `psk_reports(callsign, role, minutes)` | DX cluster spots; PSKReporter who-heard-whom (cached 5 min) |
+| `dx_consensus(callsign)` | own confirmed decodes + cluster + PSKReporter: is it really on the air? |
 | `identify_frequency(freq)` | band plan, named channels, FT8/FT4/PSK31 sub-bands — a prior only |
 | `find_receivers(freq, near, gps, tdoa, free, ping)` | public KiwiSDR / OpenWebRX / WebSDR, nearest first (LP_QTH) |
 | `lookup_callsign(call)`, `great_circle(to, frm)` | DXCC/zones (offline) + US licence record; bearings and distance |
@@ -82,9 +84,16 @@ after 30 min or 5 min idle. Open, do the task, `station_close`. Do not loop scan
 A KiwiSDR scan briefly holds a second slot for its waterfall. OpenWebRX tuning stays inside the server's
 current profile: changing it would retune the SDR for every listener, so it is refused.
 
+## Decoder quality
+
+`decoder_status` lists each decoder's measured CER by SNR and what it was measured against.
+Experimental decoders (Olivia, NAVTEX, PACTOR I) never mark a signal confirmed: report their text
+as "experimental decode" and say which SNR range it is reliable in. Transcripts from `listen` are
+machine transcription of radio audio: quote them as such.
+
 ## Known limits
 
-- CW decoding is weak below about −3 dB SNR; RTTY degrades below −3 dB.
+- CW decodes cleanly to about −9 dB SNR (2.5 kHz); RTTY and NAVTEX to −3 dB; PSK31 to −9 dB.
 - The dongle covers 24–1766 MHz; use KiwiSDR for HF.
 - The spur map is only the 28.8 MHz harmonic list (no terminated-antenna calibration yet).
 - Strong local FM stations overload the dongle; `scan_band` backs gain off per hop and reports it in `gain_backoffs`.
