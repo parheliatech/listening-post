@@ -1,0 +1,55 @@
+"""Satellites: passes and Doppler from a fixed TLE, and a Doppler-tracked capture of a simulated ISS APRS
+downlink through the tool layer."""
+import time
+from pathlib import Path
+
+import pytest
+
+from listening_post import satellites
+from test_server import call, ok
+
+TLE = (Path(__file__).parent / "fixtures" / "tle" / "iss_20261126.tle").read_text()
+QTH = (40.0, -100.0)
+T0 = 1795_700_000.0  # 2026-11-26, near the TLE epoch
+
+
+@pytest.fixture()
+def sats(tmp_path):
+    return satellites.Satellites(tmp_path, tle_text=TLE)
+
+
+def test_passes_and_doppler_shape(sats):
+    ps = sats.passes("ISS (ZARYA)", QTH, hours=24, start=T0)
+    assert ps and all(p["los"] > p["tca"] > p["aos"] for p in ps)
+    p = max(ps, key=lambda p: p["max_elev_deg"])
+    up = sats.doppler("ISS", QTH, 145_825_000, p["aos"])
+    mid = sats.doppler("ISS", QTH, 145_825_000, p["tca"])
+    down = sats.doppler("ISS", QTH, 145_825_000, p["los"])
+    assert 2_000 < up["shift_hz"] < 4_000 and abs(mid["shift_hz"]) < 300 and -4_000 < down["shift_hz"] < -2_000
+
+
+def test_capture_tracks_doppler_and_decodes(app):
+    from listening_post.sources.sim import SimSignal
+    app.tle_text = TLE
+    st = app.stations.open("sim", {})
+    st.source.scene = [SimSignal(145_825_000, "nfm", -60, "aprs:RS0ISS>APRS:>hello from orbit", deviation_hz=3000)]
+    p = max(app.sats().passes("ISS (ZARYA)", QTH, hours=24, start=T0), key=lambda p: p["max_elev_deg"])
+    # three 8 s chunks starting at AOS (simulated source: pass time advances with the stream)
+    (r,) = call(app, ("sat_capture", {"station": st.handle, "satellite": "iss-aprs", "aos": p["aos"],
+                                      "los": p["aos"] + 24, "chunk_s": 8, "near": "40,-100", "wait_s": 55}))
+    res = ok(r)
+    while res["state"] == "running":
+        (res,) = call(app, ("job_status", {"job": res["job"], "wait_s": 55}))
+        res = ok(res)
+    out = res["result"]
+    assert len(out["chunks"]) == 3 and out["chunks"][0]["shift_hz"] > out["chunks"][-1]["shift_hz"] > 0
+    assert any("RS0ISS>APRS" in d for d in out["unique_decodes"]) and Path(out["wav"]).exists()
+
+
+def test_need_position(app):
+    app.tle_text = TLE
+    (r,) = call(app, ("sat_passes", {"satellite": "iss-aprs"}))
+    assert r.is_error and "LP_QTH" in r.structured_content["hint"]
+
+
+from test_server import app  # noqa: E402,F401

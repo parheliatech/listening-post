@@ -15,6 +15,7 @@ from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from listening_post import bandplan, capture, correlate, dsp, geo, hunt, tdoa
 from listening_post.directory import Directory
 from listening_post.lookups import Lookups
+from listening_post import satellites as sats_mod
 from listening_post.spots import Spots, consensus as dx_consensus_fn
 from listening_post.config import Config
 from listening_post.decoders import registry
@@ -48,6 +49,13 @@ class App:
     lookups: Lookups
     spots: Spots
     tdoa_guard: tdoa.Guard = field(default_factory=tdoa.Guard)
+    tle_text: str | None = None  # tests: TLEs instead of Celestrak
+    _sats: Any = None
+
+    def sats(self) -> "sats_mod.Satellites":
+        if self._sats is None:
+            self._sats = sats_mod.Satellites(self.cfg.data_dir, self.cfg.client_name, tle_text=self.tle_text)
+        return self._sats
 
     @classmethod
     def create(cls, cfg: Config | None = None, db_path: str | None = None, *, fetch=None,
@@ -529,6 +537,52 @@ def build_server(app: App | None = None) -> tuple[MCPServer, App]:
         res = tdoa.solve(caps, meta["freq_hz"], bbox=tuple(bbox) if bbox else None, step_deg=step_deg,
                          model_sigma_s=model_sigma_us * 1e-6 if model_sigma_us is not None else None)
         return _tdoa_outputs(res, capture_path, meta["freq_hz"], geo.parse_position(truth) if truth else None)
+
+    # ---------------------------------------------------------------- satellites
+    def _need_qth(near):
+        pos = geo.parse_position(near) if near else app.qth()
+        if pos is None:
+            raise BadParam("satellite passes need a position", hint="pass near='lat,lon' or set LP_QTH")
+        return pos
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True))
+    @safe
+    def sat_passes(satellite: str = "iss-aprs", hours: float = 24, min_elev_deg: float = 10,
+                   near: str | None = None) -> dict[str, Any]:
+        """Upcoming passes (AOS, max elevation, LOS) of a satellite over LP_QTH (or near). satellite: a known
+        downlink key (iss-aprs, iss-voice, so-50, noaa-15, noaa-18, noaa-19, meteor-m2-3) or a Celestrak name.
+        TLEs from Celestrak, refreshed at most daily."""
+        pos = _need_qth(near)
+        try:
+            dl = app.sats().downlink(satellite)
+            name = dl["match"]
+        except BadParam:
+            dl, name = None, satellite
+        ps = app.sats().passes(name, pos, hours=min(hours, 72), min_elev_deg=min_elev_deg)
+        return {"satellite": name, "downlink": dl, "passes": ps, "count": len(ps),
+                "known_downlinks": [d["key"] for d in sats_mod.KNOWN]}
+
+    @mcp.tool()
+    @safe
+    def sat_capture(station: str, satellite: str = "iss-aprs", aos: float | None = None, los: float | None = None,
+                    chunk_s: float = 10, near: str | None = None, wait_s: float | None = None) -> dict[str, Any]:
+        """Record a satellite pass with Doppler correction: waits for AOS (next pass ≥ 10° if aos/los are not
+        given; at most 3 h ahead), records in chunk_s pieces each retuned to f·(1 − ṙ/c), decodes each chunk
+        when the downlink has a decoder (ISS APRS → afsk1200), and keeps the whole pass as a WAV. Returns a job."""
+        st = S.get(station)
+        pos = _need_qth(near)
+        dl = app.sats().downlink(satellite)
+        if aos is None or los is None:
+            ps = app.sats().passes(dl["match"], pos, hours=12)
+            if not ps:
+                raise BadParam("no pass above 10° in the next 12 h")
+            aos, los = ps[0]["aos"], ps[0]["los"]
+
+        def work(job: Job) -> dict:
+            return sats_mod.track(app.events, st, app.sats(), dl, pos, aos, los, chunk_s=chunk_s,
+                                  audio_dir=app.cfg.data_dir / "audio", job=job)
+
+        return app.run_job("sat_capture", {"station": station, "satellite": dl["key"], "aos": aos}, work, wait_s)
 
     # ---------------------------------------------------------------- knowledge / log
     @mcp.tool(annotations=RO)

@@ -22,6 +22,7 @@ listening-post = "listening_post.server:main"
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 stt = ["faster-whisper>=1.2"]  # speech-to-text in listen (models download from Hugging Face on first use)
+sat = ["skyfield>=1.49"]  # satellite passes and Doppler-tracked captures
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/listening_post"]
