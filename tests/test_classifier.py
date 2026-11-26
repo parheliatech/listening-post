@@ -1,6 +1,6 @@
 """Classifier accuracy on the labelled simulator corpus, bucketed by measured SNR (SPEC §10, §12.4).
 
-Floors were set from the measured accuracy on 2026-11-26 (38/38 correct at ≥ 15 dB, 7/8 at
+Floors sit one miss below the measured accuracy on 2026-11-26 (38/38 correct at ≥ 15 dB, 8/8 at
 10–15 dB). They are regression floors: raise them as the
 extractor improves, never lower them to make a change pass.
 """
@@ -11,7 +11,7 @@ import pytest
 from corpus import CASES, run_case
 
 LEVELS = (None, -70.0, -75.0)
-FLOORS = {"≥15 dB": {"class": 0.95, "mode": 0.95}, "10–15 dB": {"class": 0.75, "mode": 0.75}}
+FLOORS = {"≥15 dB": {"class": 0.97, "mode": 0.97}, "10–15 dB": {"class": 0.85, "mode": 0.85}}
 
 
 def _bucket(snr):

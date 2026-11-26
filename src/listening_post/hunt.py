@@ -83,12 +83,18 @@ def measure(events: EventStore, t: Target, capture_s: float | None = None, job=N
                 notes.append(f"ADC clipped {ch.clip_ratio:.1%} during capture: features may include intermod")
             feats["capture"].update(center_hz=ch.center_hz, clip_ratio=round(ch.clip_ratio, 5), gain_db=ch.gain_db)
         else:
-            audio, _ = capture.capture_audio(src, t.freq_hz - 1_500, "usb", dur, job=job)
+            # server-demodulated audio: HF signals through a USB passband (their RF shape survives,
+            # shifted to audio); VHF/UHF through NFM, where only the audio-domain features mean anything
+            hf = t.freq_hz < 30e6
+            mode = "usb" if hf else "nfm"
+            audio, _ = capture.capture_audio(src, t.freq_hz - 1_500 if hf else t.freq_hz, mode, dur, job=job)
             an = sps.hilbert(audio.astype(np.float64)).astype(np.complex64)
-            # analytic audio, shifted so the passband centre (1.5 kHz) is at 0 Hz
-            an = an * np.exp(-2j * np.pi * 1_500 * np.arange(len(an)) / dsp.AUDIO_RATE).astype(np.complex64)
-            feats = analyze(an, dsp.AUDIO_RATE, span_hz=3_000, audio_only=True)
-            notes.append("source provides demodulated audio only: features measured on a USB passband (degraded)")
+            if hf:  # analytic audio, passband centre (1.5 kHz) moved to 0 Hz
+                an = an * np.exp(-2j * np.pi * 1_500 * np.arange(len(an)) / dsp.AUDIO_RATE).astype(np.complex64)
+            feats = analyze(an, dsp.AUDIO_RATE, span_hz=3_000 if hf else None, audio_only=True,
+                            demod=lambda m, a=audio: a)
+            notes.append(f"source provides demodulated audio only: features measured on its {mode.upper()} audio "
+                         "(degraded" + ("" if hf else "; RF bandwidth/envelope/symbol features are of the audio, not the signal") + ")")
         t.station.touch()
     if src.caps.provides_iq and span < (t.bandwidth_hz or 0):
         notes.append(f"capture ({span:.0f} Hz) narrower than the signal ({t.bandwidth_hz:.0f} Hz)")

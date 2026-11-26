@@ -98,10 +98,11 @@ def build_server(app: App | None = None) -> tuple[MCPServer, App]:
     @mcp.tool(annotations=ToolAnnotations(openWorldHint=True))
     @safe
     def station_open(kind: str, params: dict[str, Any] | None = None, task: str | None = None) -> dict[str, Any]:
-        """Open a station. kind: sim | file | rtl_tcp | kiwisdr.
+        """Open a station. kind: sim | file | rtl_tcp | kiwisdr | openwebrx.
         params — sim: {sample_rate, seed, noise_db, center_hz}; file: {path, center_hz, sample_rate} (I/Q
         files with a .json sidecar need only path); rtl_tcp: {managed=true, device_index, sample_rate, gain_db,
-        host, port}; kiwisdr: {url | host+port, password}. task: free-text tag stored with every event."""
+        host, port}; kiwisdr: {url | host+port, password}; openwebrx: {url} (audio + profile FFT only). task:
+        free-text tag stored with every event."""
         st = S.open(kind, params, task)
         return S.status(st)
 

@@ -26,7 +26,9 @@ def parse_freq(value: int | float | str, *, field: str = "freq") -> int:
         hz = float(text) * _UNITS[unit]
     if hz < 0 or hz > 300e9:
         raise BadFreq(f"{field}: {value!r} out of range", hint="0 Hz .. 300 GHz")
-    if unit == "" and hz < 1000 and "." in text:
+    # a fractional bare number below 1 kHz is almost always a forgotten unit (14.074 meaning MHz);
+    # integral values (400, 400.0 after JSON coercion) and bandwidths are taken as Hz
+    if unit == "" and hz < 1000 and hz != int(hz) and not field.startswith("bandwidth"):
         raise BadFreq(
             f"{field}: {value!r} looks like a value without its unit",
             hint=f"did you mean '{text} MHz' ({int(float(text) * 1e6)} Hz)?",

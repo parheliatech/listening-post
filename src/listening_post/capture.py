@@ -144,6 +144,11 @@ def capture_audio(src: Source, dial_hz: float, mode: str, duration_s: float, *, 
     if not src.caps.provides_iq:
         if not src.caps.provides_audio:
             raise CapabilityMissing(f"{src.caps.kind} provides neither I/Q nor audio")
+        # the server demodulates: tell it the mode/passband, then the dial
+        lo, hi = audio_span(mode, bw_hz)
+        src.set_mode(mode, int(lo if mode.lower() != "usb" else 0), int(hi))
+        if src.caps.retunable:
+            src.tune(int(round(dial_hz)))
         n = int(duration_s * src.caps.sample_rate)
         a = src.capture_audio(n, timeout_s=duration_s + 10)
         if src.caps.sample_rate != dsp.AUDIO_RATE:

@@ -12,8 +12,21 @@ import math
 import numpy as np
 from scipy import signal as sps
 
-STANDARD_RATES = [10, 12.5, 16.7, 20, 25, 31.25, 45.45, 50, 62.5, 75, 100, 110, 125, 150, 200, 245, 300, 600,
-                  1200, 1600, 2400, 3200, 3600, 4800, 6250, 9600, 16000, 19200, 38400]
+_BASE_RATES = [10, 12.5, 16.7, 20, 25, 31.25, 45.45, 50, 62.5, 75, 100, 110, 125, 150, 200, 245, 300, 600,
+               1200, 1600, 2400, 3200, 3600, 4800, 6250, 9600, 16000, 19200, 38400]
+
+
+def _standard_rates() -> list[float]:
+    """Base list plus every rate a signature names, so a mode's own rate is always a snap target."""
+    try:
+        from listening_post.classify import signatures
+        extra = {float(r) for s in signatures() for r in s.get("rate", [])}
+    except Exception:  # signature file unreadable: the base list still works
+        extra = set()
+    return sorted(set(_BASE_RATES) | extra)
+
+
+STANDARD_RATES = _standard_rates()
 
 
 def _r(x, n=3):
@@ -70,7 +83,9 @@ def spectrum_features(x: np.ndarray, rate: float, span_hz: float | None = None) 
     # occupied extent: union of the 99 % power band and everything ≥ 10 dB over the floor (carrier-heavy
     # AM puts > 95 % of its power in the carrier, so the 99 % band alone would cut its sidebands)
     ps5 = np.convolve(p, np.ones(5) / 5, mode="same")
-    above = np.where(ps5 > 10 * floor)[0]
+    # ≥ 10 dB over the floor, but never below −40 dB from the peak: at very high SNR the skirts of
+    # an FSK/PSK spectrum stay above the floor far outside any practical occupied band
+    above = np.where(ps5 > max(10 * floor, ps5[peak_i] * 10 ** -4.0))[0]
     if len(above):
         # keep the contiguous-ish cluster around the peak: gaps up to 5 % of the span or 250 Hz (weak
         # SSB speech shows as separate pitch harmonics ~100–200 Hz apart; it is still one signal)
@@ -84,15 +99,11 @@ def spectrum_features(x: np.ndarray, rate: float, span_hz: float | None = None) 
             if i - hi_x > gapmax:
                 break
             hi_x = i
-        # the 99 % band reaching well past the peak's cluster means other signals share the span
-        # (crowded CW segments): measure the peak's own cluster and say so
-        if lo_i < lo_x - 2 * gapmax or hi_i > hi_x + 2 * gapmax:
-            others = True
-            lo_i, hi_i = lo_x, hi_x
-            c = None
-        else:
-            others = False
-            lo_i, hi_i = min(lo_i, lo_x), max(hi_i, hi_x)
+        # the 99 % band reaching well past the peak's cluster can mean other signals share the span
+        # (crowded CW segments) — or one signal with gaps (2-FSK tones, speech harmonics, OOK
+        # sidebands). Spectral gaps cannot tell these apart, so flag it and keep measuring the union.
+        others = lo_i < lo_x - 2 * gapmax or hi_i > hi_x + 2 * gapmax
+        lo_i, hi_i = min(lo_i, lo_x), max(hi_i, hi_x)
     else:
         others = False
     band = slice(lo_i, hi_i + 1)
@@ -127,9 +138,8 @@ def spectrum_features(x: np.ndarray, rate: float, span_hz: float | None = None) 
                            distance=max(1, int(20 / df)))
     pk = pk[(pk >= lo_i) & (pk <= hi_i)]
     out.update(occupied=True, centre_offset_hz=_r(centroid, 1), peak_offset_hz=_r(f[peak_i], 1),
-               bw99_hz=_r(((int(np.searchsorted(c, 0.995)) - int(np.searchsorted(c, 0.005)) + 1) * df) if c is not None
-                          else (hi_i - lo_i + 1) * df, 1),
-               **({"other_signals_in_span": True} if others else {}),
+               bw99_hz=_r((int(np.searchsorted(c, 0.995)) - int(np.searchsorted(c, 0.005)) + 1) * df, 1),
+               **({"possibly_several_signals": True} if others else {}),
                bw_occupied_hz=_r((hi_i - lo_i + 1) * df, 1), bw20_hz=_r((b - a + 1) * df, 1),
                band_hz=[_r(f[lo_i], 1), _r(f[hi_i], 1)], snr_db=_r(10 * math.log10(max(sig_pow, 1e-30) / max(noise_pow, 1e-30)), 1),
                carrier_fraction=_r(carrier_frac), carrier_db=_r(carrier_db, 1), carrier=bool(carrier_frac > 0.25 and carrier_db > 12 and steady >= 0.8),
@@ -444,7 +454,7 @@ def symbol_rate_features(y: np.ndarray, rate: float, bw: float, fi: np.ndarray |
             f2, st2 = ls.strongest(max(fmin, frame_rate_hz * 3), fmax)
             if f2:
                 f, st = f2, st2
-        for k in (4, 3, 2):  # fall back to a sub-harmonic that is itself a clear line
+        for k in (5, 4, 3, 2):  # fall back to a sub-harmonic that is itself a clear line
             if f / k >= fmin and ls.strength_at(f / k) >= max(12, st - 10):
                 f = f / k
                 break
@@ -463,13 +473,27 @@ def symbol_rate_features(y: np.ndarray, rate: float, bw: float, fi: np.ndarray |
             good.append((m, f, st, snapped, ok))
     if good:
         # the preferred method for this signal type wins when it has a usable line
-        m, f, st, snapped, ok = min(good, key=lambda g: (order.index(g[0]), -g[2]))
-        # another method seeing an integer sub-multiple means this one locked onto a harmonic
-        for g in good:
-            ratio = snapped / g[3]
-            if g[3] < snapped and abs(ratio - round(ratio)) < 0.03 and round(ratio) in (2, 3, 4):
-                m, f, st, snapped, ok = g
-                break
+        # a line that snaps to a standard rate beats an unsnapped one; then the preferred method
+        m, f, st, snapped, ok = min(good, key=lambda g: (not g[4], order.index(g[0]), -g[2]))
+        # several strong lines: the symbol rate is the fundamental most of them share (RTTY shows 2×
+        # and 4× its baud plus character-rate lines, POCSAG 1× and 2×). Count, per candidate standard
+        # rate, the lines that are low multiples of it; at least two must agree.
+        if len(good) >= 2:
+            lines = [g[1] for g in good]
+            votes: dict[float, int] = {}
+            for base in lines:
+                for k in range(1, 6):
+                    snap_d, ok_d = snap_rate(base / k)
+                    if not ok_d or snap_d in votes:
+                        continue
+                    votes[snap_d] = sum(1 for x in lines
+                                        if 1 <= round(x / snap_d) <= 8
+                                        and abs(x / snap_d - round(x / snap_d)) < 0.04 * round(x / snap_d))
+            if votes:
+                best_d = max(votes, key=lambda d: (votes[d], d))
+                if votes[best_d] >= 2 and best_d != snapped:
+                    f, snapped, ok = best_d, best_d, True
+                    m = f"{m}+common fundamental"
         out.update(symbol_rate=_r(snapped if ok else f, 2), symbol_rate_raw=_r(f, 2), symbol_rate_snapped=ok,
                    symbol_rate_method=m, symbol_rate_strength_db=_r(st, 1))
     return out
@@ -684,6 +708,9 @@ def analyze(bb: np.ndarray, rate: float, *, span_hz: float | None = None, audio_
     feats["symbol"] = symbol_rate_features(y, rate, bw, fi, mask, fsk=fsk.get("tones", 0) >= 2, frame_rate_hz=frame,
                                            bursts=bursts)
     sr = feats["symbol"].get("symbol_rate")
+    pure_carrier = sp.get("carrier") and env["envelope"] == "constant" and (sp.get("bw_occupied_hz") or 0) < 150
+    # symbol-synchronous levels assume a synchronous bit clock; start-stop modes (RTTY) drift half a bit
+    # per character and show a carrier-like steady tone, so they keep the histogram estimate
     if sr and not sp.get("carrier"):
         st = sync_tones(y, rate, sr, mask)
         fsk.update(st)
@@ -691,7 +718,6 @@ def analyze(bb: np.ndarray, rate: float, *, span_hz: float | None = None, audio_
             # the eye-based estimate resolves levels the raw histogram blurred together
             fsk.update(tones=st["sync_levels"], tone_spacing_hz=st["sync_spacing_hz"], shift_hz=st["sync_shift_hz"],
                        tone_offsets_hz=st["sync_tone_offsets_hz"], tones_method="symbol-synchronous")
-    pure_carrier = sp.get("carrier") and env["envelope"] == "constant" and (sp.get("bw_occupied_hz") or 0) < 150
     # band-limited PSK always has a varying envelope; FM/FSK carriers would only produce artefact lines
     if env["envelope"] == "varying" and fsk.get("tones", 0) <= 1 and not pure_carrier:
         car = (sp["peak_offset_hz"] - (lo + hi) / 2) if sp.get("carrier") else None

@@ -13,7 +13,7 @@ from listening_post.errors import BadParam, DeviceBusy, EtiquetteLimit, NotFound
 from listening_post.events import EventStore
 from listening_post.sources.base import Source
 
-KINDS = ("sim", "file", "rtl_tcp", "kiwisdr")
+KINDS = ("sim", "file", "rtl_tcp", "kiwisdr", "openwebrx")
 
 
 def make_source(kind: str, params: dict[str, Any], cfg: Config) -> Source:
@@ -43,6 +43,9 @@ def make_source(kind: str, params: dict[str, Any], cfg: Config) -> Source:
         from listening_post.sources.kiwisdr import KiwiSource
         allowed = {"url", "host", "port", "password", "passband_hz"}
         return KiwiSource(client_name=cfg.client_name, **{k: v for k, v in p.items() if k in allowed})
+    if kind == "openwebrx":
+        from listening_post.sources.openwebrx import OpenWebRXSource
+        return OpenWebRXSource(p.get("url", ""), client_name=cfg.client_name)
     raise SourceUnsupported(f"unknown station kind {kind!r}", hint=f"one of {', '.join(KINDS)}")
 
 
