@@ -671,7 +671,8 @@ def analyze(bb: np.ndarray, rate: float, *, span_hz: float | None = None, audio_
             fsk.update(tones=st["sync_levels"], tone_spacing_hz=st["sync_spacing_hz"], shift_hz=st["sync_shift_hz"],
                        tone_offsets_hz=st["sync_tone_offsets_hz"], tones_method="symbol-synchronous")
     pure_carrier = sp.get("carrier") and env["envelope"] == "constant" and (sp.get("bw_occupied_hz") or 0) < 150
-    if env["envelope"] != "on_off" and fsk.get("tones", 0) <= 1 and not pure_carrier:
+    # band-limited PSK always has a varying envelope; FM/FSK carriers would only produce artefact lines
+    if env["envelope"] == "varying" and fsk.get("tones", 0) <= 1 and not pure_carrier:
         car = (sp["peak_offset_hz"] - (lo + hi) / 2) if sp.get("carrier") else None
         feats["psk"] = psk_features(y, rate, car, bw)
     if env["envelope"] == "varying" and fsk.get("tones", 0) <= 1 and (sp.get("flatness") or 0) > 0.4:

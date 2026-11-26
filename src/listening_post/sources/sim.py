@@ -24,7 +24,7 @@ class SimSignal:
     freq_hz: float
     kind: str  # carrier | cw | am | nfm | wfm | usb | lsb | ook | fsk | psk | ofdm | chirp
     level_db: float  # antenna-referred power, dB (0 dB tuner gain → dBFS)
-    content: str = "tone:1000"  # audio content: tone:<hz> | speech | cw:<text> | rtty:<text> | psk31:<text> | afsk1200 | wav:<path> | silence
+    content: str = "tone:1000"  # audio content: tone:<hz> | speech | cw:<text> | rtty:<text> | psk31:<text> | afsk1200 | aprs:SRC>DST:info | wav:<path> | silence
     period_s: float = 0.0  # 0 = continuous
     on_s: float = 0.0
     deviation_hz: float = 2500.0  # FM deviation (nfm); wfm uses 75 kHz
@@ -57,6 +57,10 @@ def _make_audio(content: str) -> np.ndarray:
         return gen.rtty(arg or "RYRYRY CQ DE N0CALL K") * 1.6
     if kind == "psk31":
         return gen.psk31(arg or "cq cq de n0call k") * 1.6
+    if kind == "aprs":  # aprs:SRC>DST:info  → one valid AX.25 UI frame per loop
+        head, _, info = arg.partition(":")
+        src_call, _, dst = head.partition(">")
+        return gen.afsk1200_packet(gen.ax25_frame(src_call or "N0CALL", dst or "APRS", info or "!4000.00N/10500.00W-test"))
     if kind == "afsk1200":
         return gen.afsk1200_bits(seed=int(arg or 0)) * 0.8
     if kind == "wav":
@@ -83,7 +87,7 @@ def default_scene() -> list[SimSignal]:
         SimSignal(99_500_000, "wfm", -9, "speech:3", label="broadcast_fm"),
         SimSignal(98_100_000, "wfm", -48, "speech:4", label="broadcast_fm"),
         SimSignal(146_520_000, "nfm", -62, "speech:1", period_s=20, on_s=9, label="analog_voice"),
-        SimSignal(144_390_000, "nfm", -64, "afsk1200", period_s=6, on_s=1.2, deviation_hz=3000, label="aprs"),
+        SimSignal(144_390_000, "nfm", -64, "aprs:W1AW-9>APRS:!4140.00N/07240.00W>sim beacon", deviation_hz=3000, label="aprs"),
         SimSignal(145_000_000, "carrier", -70, label="carrier"),
         SimSignal(162_550_000, "nfm", -60, "speech:2", label="analog_voice"),
         SimSignal(433_920_000, "ook", -58, period_s=4, on_s=0.4, label="ism_ook"),

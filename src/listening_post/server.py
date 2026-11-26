@@ -12,10 +12,10 @@ import numpy as np
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
-from listening_post import bandplan, capture, dsp
+from listening_post import bandplan, capture, dsp, hunt
 from listening_post.config import Config
 from listening_post.decoders import registry
-from listening_post.errors import BadParam, CapabilityMissing, LPError
+from listening_post.errors import BadParam, CapabilityMissing, DecoderMissing, EtiquetteLimit, LPError
 from listening_post.events import EventStore
 from listening_post.freq import fmt_freq, parse_freq
 from listening_post.jobs import Job, JobManager
@@ -24,8 +24,8 @@ from listening_post.stations import Station, StationManager
 
 INSTRUCTIONS = """\
 Listening Post operates radio receivers (a simulator, I/Q files, a local RTL-SDR via rtl_tcp, public KiwiSDRs).
-Typical loop: station_open → scan_band (finds signals, each gets a sig-N handle) → identify_frequency /
-decode(target=sig-N) → log_search. Long operations return a job handle when they outlast wait_s; poll
+Typical loop: station_open → scan_band (finds signals, each gets a sig-N handle) → classify_signal(sig-N)
+(measures and ranks modes with evidence) → decode(target=sig-N) → log_search. survey does all of it for a range. Long operations return a job handle when they outlast wait_s; poll
 job_status. Frequencies accept Hz or units ('7.074 MHz', '433.92M'). Decodes are confirmed only when a
 stable decoder's structural check passes (CRC, FCS, callsign-bearing text). Public receivers are shared
 volunteer resources: keep sessions short and close stations you no longer need."""
@@ -176,21 +176,7 @@ def build_server(app: App | None = None) -> tuple[MCPServer, App]:
             raise BadParam("dwell_s must be within 0.05–10 s")
 
         def work(job: Job) -> dict:
-            src = st.source
-            with st.lock:
-                prev = src.center_hz
-                try:
-                    if src.caps.provides_wideband_fft:
-                        res = scan_wideband(src, p, job)
-                    elif src.caps.provides_iq:
-                        res = scan_iq(src, p, job)
-                    else:
-                        raise CapabilityMissing(f"{src.caps.kind} cannot scan (no I/Q or wideband spectrum)")
-                finally:
-                    if src.caps.retunable and src.center_hz != prev and prev:
-                        src.tune(prev)
-                st.touch()
-            return _record_scan(app, st, p, res)
+            return _record_scan(app, st, p, _scan(st, p, job))
 
         return app.run_job("scan_band", {"station": station, "start": p.start_hz, "stop": p.stop_hz}, work, wait_s)
 
@@ -227,74 +213,116 @@ def build_server(app: App | None = None) -> tuple[MCPServer, App]:
 
     @mcp.tool()
     @safe
+    def analyze_signal(target: str | None = None, station: str | None = None, freq: str | float | None = None,
+                       bandwidth: str | float | None = None, capture_s: float | None = None,
+                       wait_s: float | None = None) -> dict[str, Any]:
+        """Measure a signal from I/Q: occupied bandwidth, carrier, sideband balance, envelope (constant / varying /
+        on-off, SNR-corrected), burst timing, FSK tones and shift, symbol rate, PSK order, OFDM, chirp, and whether
+        the demodulated audio is speech (and under which demodulation). target=sig-N, or station + freq. Logged as
+        an analysis event. Features only; classify_signal turns them into candidates."""
+        t = hunt.resolve(app.events, S, target, station, parse_freq(freq) if freq is not None else None,
+                         parse_freq(bandwidth, field="bandwidth") if bandwidth is not None else None)
+
+        def work(job: Job) -> dict:
+            return hunt.measure(app.events, t, capture_s, job)
+
+        return app.run_job("analyze_signal", {"station": t.station.handle, "freq": t.freq_hz}, work, wait_s)
+
+    @mcp.tool()
+    @safe
+    def classify_signal(target: str | None = None, station: str | None = None, freq: str | float | None = None,
+                        bandwidth: str | float | None = None, analysis: str | None = None,
+                        capture_s: float | None = None, wait_s: float | None = None) -> dict[str, Any]:
+        """Rank modes for a signal against the signature database: top 3 with score, matched and mismatched
+        evidence, decoders. Class is one of analog_voice, digital_voice, data, cw, carrier, interference, unknown;
+        `unidentified: true` when no signature is confident (the feature record is kept). Reuses an analysis
+        event (analysis=ev-N) or measures first. Confirmed decodes nearby raise matching modes slightly."""
+        t = hunt.resolve(app.events, S, target, station, parse_freq(freq) if freq is not None else None,
+                         parse_freq(bandwidth, field="bandwidth") if bandwidth is not None else None)
+
+        def work(job: Job) -> dict:
+            feats = app.events.get(analysis)["payload"] if analysis else hunt.measure(app.events, t, capture_s, job)
+            if analysis:
+                feats["event"] = analysis
+            res = hunt.classify_target(app.events, t, feats)
+            res["features"] = feats.get("summary")
+            if feats.get("notes"):
+                res["notes"] = feats["notes"]
+            return res
+
+        return app.run_job("classify_signal", {"station": t.station.handle, "freq": t.freq_hz}, work, wait_s)
+
+    @mcp.tool(annotations=RO)
+    @safe
+    def suggest_decoders(target: str | None = None, station: str | None = None,
+                         freq: str | float | None = None) -> dict[str, Any]:
+        """Decoders for a signal, ranked from its latest classification (if any) and the band plan, with install
+        state and hints. Does not capture."""
+        t = hunt.resolve(app.events, S, target, station, parse_freq(freq) if freq is not None else None)
+        cls = None
+        if t.sig and t.sig["payload"].get("classification"):
+            cls = app.events.get(t.sig["payload"]["classification"])["payload"]
+        out = {"target": t.handle, "freq_hz": int(t.freq_hz), "suggestions": hunt.suggest(t, cls)}
+        if cls is None:
+            out["note"] = "no classification yet: suggestions come from the band plan only (run classify_signal)"
+        return out
+
+    @mcp.tool()
+    @safe
     def decode(target: str | None = None, station: str | None = None, freq: str | float | None = None,
                decoder: str = "auto", duration_s: float | None = None, dial: str | float | None = None,
                wait_s: float | None = None) -> dict[str, Any]:
         """Decode a signal. target is a sig-N handle from scan_band, or give station + freq (the signal's
         frequency; for FT8 the dial frequency, e.g. 7.074 MHz, works too). decoder: auto | ft8 | cw | rtty |
-        psk31 | afsk1200 (decoder_status lists all). auto tries band-plan candidates in order. FT8 captures
-        align to the next 15 s slot. A valid result from a stable decoder marks the signal confirmed."""
-        sig = app.events.get(target) if target else None
-        if sig is not None:
-            if sig["kind"] != "signal":
-                raise BadParam(f"{target} is a {sig['kind']} event, not a signal")
-            station = station or sig["station"]
-            f = float(sig["f_center"])
-            bw = sig["bandwidth"]
-        else:
-            if station is None or freq is None:
-                raise BadParam("give target=sig-N, or station and freq")
-            f, bw = float(parse_freq(freq)), None
-        st = S.get(station)
-        if decoder == "auto":
-            names = bandplan.decoder_hints(f, bw)
-            if not names:
-                raise BadParam(f"no decoder candidates for {fmt_freq(f)} from the band plan",
-                               hint="name a decoder explicitly; signal classification arrives in Phase 2")
-            cands = [registry.get(n) for n in names[:3] if registry.REGISTRY[n].installed]
-        else:
-            cands = [registry.get(decoder)]
+        psk31 | afsk1200 (decoder_status lists all). auto uses the signal's classification, then the band plan,
+        classifying first when neither offers a decoder. FT8 captures align to the next 15 s slot. A valid result
+        from a stable decoder marks the signal confirmed."""
+        t = hunt.resolve(app.events, S, target, station, parse_freq(freq) if freq is not None else None)
         dial_override = parse_freq(dial, field="dial") if dial is not None else None
+        fixed = None if decoder == "auto" else [registry.get(decoder)]
 
         def work(job: Job) -> dict:
-            attempts = []
-            confirmed = None
-            for i, d in enumerate(cands):
-                dial_hz = dial_override or _dial_for(d, f)
-                dur = max(d.min_duration_s, duration_s or d.default_duration_s)
-                with st.lock:
-                    src = st.source
-                    lead = 0.0
-                    if d.slot_s:
-                        lead = 0.5
-                        src.wait_until(capture.next_slot(src, d.slot_s, lead))
-                    t0 = src.clock()
-                    audio, ch = capture.capture_audio(src, dial_hz, d.demod, dur, bw_hz=d.bandwidth_hz, job=None)
-                    st.touch()
-                job.report((i + 0.8) / len(cands), f"decoding {d.name}")
-                res = d.run(audio, {"dial_hz": dial_hz, "lead_s": lead})
-                res.stability = d.stability
-                ok = res.valid and d.stability == "stable"
-                ev = app.events.add("decode", station=st.handle, task=st.task, t_start=t0 if src.realtime else None,
-                                    f_center=f, bandwidth=bw, confirmed=ok,
-                                    summary=f"{d.name}: {res.text[:120]}" if res.text else f"{d.name}: nothing",
-                                    payload={**res.to_dict(), "dial_hz": dial_hz, "duration_s": dur,
-                                             **({"clip_ratio": ch.clip_ratio} if ch else {})},
-                                    parent=int(target.split("-")[1]) if sig else None)
-                attempts.append({"event": ev, "decoder": d.name, "valid": res.valid, "confirmed": ok,
-                                 "validation": res.validation, "stability": d.stability, "dial_hz": dial_hz,
-                                 "messages": res.messages[:40], "text": res.text[:2000],
-                                 **({"truncated": len(res.messages)} if len(res.messages) > 40 else {})})
-                if ok:
-                    confirmed = d.name
-                    if sig is not None:
-                        app.events.update(target, confirmed=True, payload_merge={"confirmed_by": d.name, "decode_event": ev})
-                    break
-            return {"target": target, "station": st.handle, "freq_hz": int(f), "confirmed": confirmed,
-                    "attempts": attempts}
+            cls = None
+            decs = fixed
+            if decs is None:
+                decs, cls = hunt.auto_decoders(app.events, t, job)
+                if not decs:
+                    raise DecoderMissing(f"no runnable decoder for the signal at {fmt_freq(t.freq_hz)}",
+                                         hint="see suggest_decoders for what would decode it and how to install it",
+                                         classification=(cls or {}).get("best") or (cls or {}).get("class"))
+            res = hunt.run_decoders(app.events, t, decs, duration_s=duration_s, dial_override=dial_override, job=job)
+            if cls is not None:
+                res["classification"] = {"class": cls["class"], "best": cls.get("best"), "event": cls.get("event")}
+            return res
 
-        return app.run_job("decode", {"station": st.handle, "freq": f, "decoders": [d.name for d in cands]},
-                           work, wait_s)
+        return app.run_job("decode", {"station": t.station.handle, "freq": t.freq_hz, "decoder": decoder}, work, wait_s)
+
+    @mcp.tool()
+    @safe
+    def survey(station: str, start: str | float, stop: str | float, budget_s: float = 120, decode_top: int = 3,
+               max_signals: int = 20, dwell_s: float = 0.5, snr_min_db: float = 6.0,
+               wait_s: float | None = None) -> dict[str, Any]:
+        """Scan a range, then measure and classify every signal (strongest first) and try decoders on the most
+        confident ones, all within budget_s. Returns an inventory: class, top candidates, confirmation and decode
+        excerpts per signal. Always returns a job when the budget exceeds wait_s; poll job_status."""
+        st = S.get(station)
+        p = ScanParams(parse_freq(start, field="start"), parse_freq(stop, field="stop"), dwell_s=float(dwell_s),
+                       snr_min_db=float(snr_min_db))
+        if not 10 <= budget_s <= 1800:
+            raise BadParam("budget_s must be within 10–1800 s")
+        if st.public and budget_s > app.cfg.public_session_cap_s / 3:
+            raise EtiquetteLimit("survey budget too long for a shared public receiver",
+                                 hint=f"keep it under {app.cfg.public_session_cap_s / 3:.0f} s on public receivers")
+
+        def work(job: Job) -> dict:
+            job.report(0.02, "scanning")
+            res = _scan(st, p, job)
+            scan_res = _record_scan(app, st, p, res)
+            job.report(0.3, f"{scan_res['signal_count']} signal(s); classifying")
+            return hunt.survey(app.events, st, scan_res, budget_s=budget_s - res.elapsed_s,
+                               decode_top=int(decode_top), max_signals=int(max_signals), job=job)
+
+        return app.run_job("survey", {"station": station, "start": p.start_hz, "stop": p.stop_hz}, work, wait_s)
 
     # ---------------------------------------------------------------- knowledge / log
     @mcp.tool(annotations=RO)
@@ -363,12 +391,6 @@ def _default_mode(f: float) -> str:
     return {"sam": "am", "raw": "iq"}.get(m, m)
 
 
-def _dial_for(d: registry.Decoder, f: float) -> float:
-    if d.name == "ft8":
-        return bandplan.ft8_dial_for(f) or (f - d.dial_offset_hz)
-    return f - d.dial_offset_hz
-
-
 def _audio_stats(a: np.ndarray) -> dict:
     if not len(a):
         return {"rms_dbfs": None}
@@ -380,6 +402,24 @@ def _audio_stats(a: np.ndarray) -> dict:
     e = 10 * np.log10(np.mean(fr.astype(np.float64) ** 2, axis=1) + 1e-20) if len(fr) else np.zeros(1)
     return {"rms_db": round(20 * np.log10(rms + 1e-20), 1), "peak_db": round(20 * np.log10(pk + 1e-20), 1),
             "active_fraction": round(float(np.mean(e > e.max() - 10)), 3)}
+
+
+def _scan(st: Station, p: ScanParams, job):
+    src = st.source
+    with st.lock:
+        prev = src.center_hz
+        try:
+            if src.caps.provides_wideband_fft:
+                res = scan_wideband(src, p, job)
+            elif src.caps.provides_iq:
+                res = scan_iq(src, p, job)
+            else:
+                raise CapabilityMissing(f"{src.caps.kind} cannot scan (no I/Q or wideband spectrum)")
+        finally:
+            if src.caps.retunable and src.center_hz != prev and prev:
+                src.tune(prev)
+        st.touch()
+    return res
 
 
 def _record_scan(app: App, st: Station, p: ScanParams, res) -> dict:

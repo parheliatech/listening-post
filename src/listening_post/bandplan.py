@@ -132,14 +132,18 @@ def identify(freq_hz: float) -> dict:
     return out
 
 
-def decoder_hints(freq_hz: float, bandwidth_hz: float | None = None) -> list[str]:
-    """Ordered decoder names worth trying at this frequency, from the band plan and bandwidth only."""
+def decoder_hints(freq_hz: float, bandwidth_hz: float | None = None, specific_only: bool = False) -> list[str]:
+    """Ordered decoder names worth trying at this frequency, from the band plan and bandwidth only.
+    specific_only: just the hints tied to a dial or named channel (FT8 sub-band, APRS frequency…),
+    not the broad by-band guesses."""
     hints: list[str] = []
     if ft8_dial_for(freq_hz):
         hints.append("ft8")
     for c, tol, _n, dec, _note in CHANNELS:
         if dec and abs(freq_hz - c) <= tol and dec not in hints:
             hints.append(dec)
+    if specific_only:
+        return hints
     bw = bandwidth_hz or 0
     if freq_hz < 30e6:
         if bw and bw <= 300:

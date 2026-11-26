@@ -104,6 +104,10 @@ def _run_ft8(audio: np.ndarray, ctx: dict) -> DecodeResult:
 def _run_stream(name: str, make, *, cw: bool = False):
     def run(audio: np.ndarray, ctx: dict) -> DecodeResult:
         dec = make(ctx)
+        # the vendored stream decoders start from absolute envelope thresholds: give them a known level
+        pk = float(np.percentile(np.abs(audio), 99.5)) if len(audio) else 0.0
+        if pk > 0:
+            audio = (audio * (0.5 / pk)).astype(np.float32)
         out = []
         blk = 1200
         for i in range(0, len(audio), blk):
@@ -127,6 +131,19 @@ def _mk_rtty(ctx):
     shift = float(ctx.get("shift_hz", 170))
     d.configure_pair(2210 - shift / 2, 2210 + shift / 2, reversed_polarity=bool(ctx.get("reversed", False)))
     return d
+
+
+def _run_rtty(audio: np.ndarray, ctx: dict) -> DecodeResult:
+    """Both polarities: off-air RTTY arrives mark-high or mark-low depending on the sideband it was
+    sent and received on. Keep the plausible one."""
+    best = None
+    for rev in (False, True):
+        r = _run_stream("rtty", _mk_rtty)(audio, {**ctx, "reversed": rev})
+        r.validation += f"; polarity {'reversed' if rev else 'normal'}"
+        key = (r.valid, r.confidence)
+        if best is None or key > best[0]:
+            best = (key, r)
+    return best[1]
 
 
 def _mk_psk31(ctx):
@@ -168,7 +185,7 @@ def _build() -> dict[str, Decoder]:
                 run=_run_stream("cw", _mk_cw, cw=True),
                 notes="weak below about −3 dB SNR (2.5 kHz); detector rewrite planned"),
         Decoder("rtty", ["RTTY 45.45/170"], "usb", 2210, "stable", "native", min_duration_s=4, default_duration_s=15,
-                run=_run_stream("rtty", _mk_rtty), notes="dial = signal centre − 2210 Hz (mark 2125, space 2295)"),
+                run=_run_rtty, notes="dial = signal centre − 2210 Hz; both polarities tried"),
         Decoder("psk31", ["BPSK31"], "usb", 1000, "stable", "native", min_duration_s=4, default_duration_s=15,
                 run=_run_stream("psk31", _mk_psk31)),
         Decoder("afsk1200", ["APRS", "AX.25 1200"], "nfm", 0, "stable", "native", min_duration_s=2, default_duration_s=12,

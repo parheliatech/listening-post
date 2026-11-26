@@ -18,7 +18,7 @@ WEIGHTS = {"bw": 2.0, "envelope": 1.5, "carrier": 1.5, "sideband": 1.5, "voice":
            "spacing": 2.0, "rate": 3.0, "psk": 2.5, "ofdm": 3.0, "ofdm_spacing": 1.5, "chirp": 4.0,
            "audio_tones": 3.0, "burst_s": 1.5, "period_s": 1.5, "voice_mode": 2.5, "burst_envelope": 1.5}
 CONFIDENT = 0.55  # feature score needed for a confident identification
-PRIOR_IN, PRIOR_OUT = 0.08, -0.05
+PRIOR_IN, PRIOR_OUT = 0.08, -0.12  # far out of its usual bands is real evidence against a mode
 VOICE_TRUE, VOICE_FALSE = 0.65, 0.45
 
 
@@ -87,7 +87,7 @@ def _range_match(x: float, lo: float, hi: float, tol_octaves: float = 1.0) -> fl
 
 def _score_one(sig: dict, m: dict, freq_hz: float | None) -> dict:
     tot_w = ev_w = acc = 0.0
-    matched, mismatched = [], []
+    matched, mismatched, neutral = [], [], []
 
     def add(key: str, val: float | None, why: str):
         nonlocal ev_w, acc
@@ -96,7 +96,7 @@ def _score_one(sig: dict, m: dict, freq_hz: float | None) -> dict:
         w = WEIGHTS.get(key, 1.0)
         ev_w += w
         acc += w * val
-        (matched if val > 0.3 else mismatched if val < -0.3 else matched).append(f"{why}")
+        (matched if val > 0.3 else mismatched if val < -0.3 else neutral).append(f"{why}")
 
     for key in WEIGHTS:
         if key in sig:
@@ -126,7 +126,13 @@ def _score_one(sig: dict, m: dict, freq_hz: float | None) -> dict:
     if "tones" in sig and m["tones"] is not None:
         lo, hi = sig["tones"]
         t = m["tones"]
-        add("tones", 1.0 if lo <= t <= hi else (0.0 if min(abs(t - lo), abs(t - hi)) == 1 else -1.0), f"{t} FSK tone(s) vs {lo}–{hi}")
+        if lo <= t <= hi:
+            v = 1.0
+        elif t < 2 <= lo:  # no FSK structure seen at all where the mode needs it
+            v = -1.0
+        else:  # adjacent level counts (3 seen for a 4-level mode at moderate SNR)
+            v = 0.0 if min(abs(t - lo), abs(t - hi)) == 1 else -1.0
+        add("tones", v, f"{t} FSK tone(s) vs {lo}–{hi}")
     for key, label in (("shift", "shift"), ("spacing", "tone spacing")):
         if key in sig:
             lo, hi = sig[key]
@@ -191,8 +197,11 @@ def _score_one(sig: dict, m: dict, freq_hz: float | None) -> dict:
         prior = PRIOR_IN if inband else PRIOR_OUT
         (matched if inband else mismatched).append(f"band plan: {'usual' if inband else 'not usual'} at {f:.4f} MHz")
     return {"name": sig["name"], "class": sig["class"], "feature_score": round(feat, 3), "evidence": round(evidence, 2),
-            "score": round(score + prior, 3), "confident": bool(score >= CONFIDENT * (0.5 + 0.5 * evidence) and feat >= CONFIDENT),
-            "matched": matched, "mismatched": mismatched, "decoders": sig.get("decoders", [])}
+            "score": round(score + prior, 3),
+            # a catch-all names a family, not a mode: never a confident identification
+            "confident": bool(not sig.get("generic") and feat >= CONFIDENT and score + prior >= CONFIDENT * 0.75),
+            "matched": matched, "mismatched": mismatched, **({"neutral": neutral} if neutral else {}),
+            "decoders": sig.get("decoders", [])}
 
 
 def classify(feats: dict, freq_hz: float | None = None, top: int = 3, priors: dict[str, float] | None = None) -> dict:
@@ -211,8 +220,13 @@ def classify(feats: dict, freq_hz: float | None = None, top: int = 3, priors: di
     rows.sort(key=lambda r: -r["score"])
     best = rows[0]
     out = {"candidates": rows[:top], "measured": {k: v for k, v in m.items() if v is not None and k not in ("rate_evaluated", "psk_evaluated")}}
-    if best["confident"]:
+    confident = [r for r in rows if r["confident"]]
+    if confident and confident[0]["score"] >= best["score"] - 0.15:
+        best = confident[0]
         out.update({"class": best["class"], "unidentified": False, "best": best["name"]})
+    elif best.get("name", "").startswith("generic"):
+        out.update({"class": best["class"], "unidentified": True, "family": best["name"].replace("generic ", ""),
+                    "reason": f"only the {best['name'].replace('generic ', '')} family fits; no specific mode matches"})
     else:
         # fall back on the voice detector for the top-level class when no signature is confident
         cls = "analog_voice" if m["voice"] else "unknown"

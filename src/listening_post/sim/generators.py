@@ -156,3 +156,48 @@ def afsk1200_bits(duration_s: float = 1.0, seed: int = 0) -> np.ndarray:
     sps_ = RATE / 1200
     freq = np.repeat(tones, int(round(sps_)))
     return (0.8 * np.sin(2 * np.pi * np.cumsum(freq) / RATE)).astype(np.float32)
+
+
+def ax25_frame(src: str, dst: str, info: str, path: tuple[str, ...] = ("WIDE1-1",)) -> bytes:
+    """AX.25 UI frame (addresses, control 0x03, PID 0xF0, info) with its FCS (CRC-16/X.25, LSB first)."""
+    def addr(call: str, last: bool) -> bytes:
+        c, _, ssid = call.partition("-")
+        b = bytes((ord(ch) << 1) for ch in c.upper().ljust(6)[:6])
+        return b + bytes([0x60 | ((int(ssid or 0) & 0x0F) << 1) | (1 if last else 0)])
+    calls = [dst, src, *path]
+    body = b"".join(addr(c, i == len(calls) - 1) for i, c in enumerate(calls)) + b"\x03\xf0" + info.encode("ascii")
+    fcs = 0xFFFF
+    for byte in body:
+        fcs ^= byte
+        for _ in range(8):
+            fcs = (fcs >> 1) ^ 0x8408 if fcs & 1 else fcs >> 1
+    fcs ^= 0xFFFF
+    return body + bytes([fcs & 0xFF, fcs >> 8])
+
+
+def afsk1200_packet(frame: bytes, preamble_flags: int = 32, tail_flags: int = 4, gap_s: float = 0.3) -> np.ndarray:
+    """Bell 202 AFSK of one HDLC frame: flags, bit-stuffed payload (LSB first), flags, then silence."""
+    bits: list[int] = []
+    flag = [0, 1, 1, 1, 1, 1, 1, 0]
+    bits += flag * preamble_flags
+    ones = 0
+    for byte in frame:
+        for i in range(8):
+            b = (byte >> i) & 1
+            bits.append(b)
+            ones = ones + 1 if b else 0
+            if ones == 5:
+                bits.append(0)
+                ones = 0
+    bits += flag * tail_flags
+    level, tones = 1, []
+    for b in bits:  # NRZI: 0 → toggle, 1 → hold
+        if b == 0:
+            level ^= 1
+        tones.append(1200.0 if level else 2200.0)
+    spb = RATE / 1200
+    n = int(round(len(tones) * spb))
+    idx = np.minimum((np.arange(n) / spb).astype(int), len(tones) - 1)
+    freq = np.asarray(tones)[idx]
+    x = 0.8 * np.sin(2 * np.pi * np.cumsum(freq) / RATE)
+    return np.concatenate([x, np.zeros(int(gap_s * RATE))]).astype(np.float32)
