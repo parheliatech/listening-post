@@ -5,20 +5,21 @@ import functools
 import json
 import time
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
-from listening_post import bandplan, capture, correlate, dsp, geo, hunt
+from listening_post import bandplan, capture, correlate, dsp, geo, hunt, tdoa
 from listening_post.directory import Directory
 from listening_post.lookups import Lookups
 from listening_post.spots import Spots, consensus as dx_consensus_fn
 from listening_post.config import Config
 from listening_post.decoders import registry
-from listening_post.errors import BadParam, CapabilityMissing, DecoderMissing, EtiquetteLimit, LPError
+from listening_post.errors import (BadParam, CapabilityMissing, DecoderMissing, EtiquetteLimit, LPError,
+                                   UpstreamUnavailable)
 from listening_post.events import EventStore
 from listening_post.freq import fmt_freq, parse_freq
 from listening_post.jobs import Job, JobManager
@@ -46,6 +47,7 @@ class App:
     directory: Directory
     lookups: Lookups
     spots: Spots
+    tdoa_guard: tdoa.Guard = field(default_factory=tdoa.Guard)
 
     @classmethod
     def create(cls, cfg: Config | None = None, db_path: str | None = None, *, fetch=None,
@@ -446,6 +448,86 @@ def build_server(app: App | None = None) -> tuple[MCPServer, App]:
 
         return app.run_job("compare_stations", {"stations": stations, "start": p.start_hz, "stop": p.stop_hz},
                            work, wait_s)
+
+    # ---------------------------------------------------------------- TDoA
+    def _tdoa_outputs(res: dict, cap_path, freq: float, truth=None) -> dict:
+        stem = str(cap_path).removesuffix(".npz")
+        tdoa.heatmap_png(res, stem + ".png", truth=truth)
+        gj = tdoa.geojson(res)
+        with open(stem + ".geojson", "w") as fh:
+            json.dump(gj, fh)
+        out = {k: v for k, v in res.items() if not k.startswith("_")}
+        out.update(capture_path=str(cap_path), png_path=stem + ".png", geojson_path=stem + ".geojson")
+        if truth:
+            out["truth"] = {"lat": truth[0], "lon": truth[1],
+                            "inside_50%": tdoa.contains(res, *truth, 0.5), "inside_90%": tdoa.contains(res, *truth, 0.9),
+                            "error_km": round(geo.distance_km(truth, (res["best"]["lat"], res["best"]["lon"])))}
+        out["event"] = app.events.add("tdoa", f_center=freq, summary=(
+            f"TDoA {fmt_freq(freq)}: best {res['best']['lat']:.2f}, {res['best']['lon']:.2f}; "
+            f"50% region {res['region_area_km2']['50%']} km²"), payload=out)
+        return out
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True))
+    @safe
+    def tdoa_plan(freq: str | float, near: str | None = None, receivers: int = 5,
+                  radius_km: float = 3000) -> dict[str, Any]:
+        """Choose 3–6 GPS-locked, TDoA-enabled public KiwiSDRs with a free slot that cover freq, spread out
+        around `near` ('lat,lon' or locator; default LP_QTH) for good geometry. Does not connect to them."""
+        f = parse_freq(freq)
+        pos = geo.parse_position(near) if near else app.qth()
+        app.directory.refresh()
+        return tdoa.plan(app.directory, f, near=pos, n=receivers, radius_km=radius_km)
+
+    @mcp.tool(annotations=ToolAnnotations(openWorldHint=True))
+    @safe
+    def tdoa_locate(freq: str | float, near: str | None = None, plan: dict[str, Any] | None = None,
+                    seconds: float = 15, truth: str | None = None, wait_s: float | None = None) -> dict[str, Any]:
+        """Locate a transmitter by GPS-timed time difference of arrival. Opens the plan's KiwiSDRs together
+        (planning first if no plan is given), records `seconds` (≤ 30) of I/Q with GPS stamps, closes them,
+        rejects receivers with stale GPS, cross-correlates every pair and maps the likelihood (F-layer hop model
+        on HF). Returns the most likely point, 50 %/90 % region sizes, per-pair TDOAs, and paths to the capture,
+        a PNG heat map and GeoJSON. Only on explicit request: each run holds a slot on several volunteer
+        receivers, so there is a 10-minute cooldown. truth: known site ('lat,lon'/locator) to score the result.
+        The signal needs modulation every receiver hears (AM, keying, data); a bare carrier cannot be timed."""
+        f = parse_freq(freq)
+        if plan is None:
+            pos = geo.parse_position(near) if near else app.qth()
+            app.directory.refresh()
+            plan = tdoa.plan(app.directory, f, near=pos)
+        plan = {**plan, "freq_hz": int(plan.get("freq_hz") or f)}
+        app.tdoa_guard.check(len(plan["receivers"]), seconds)
+        tpos = geo.parse_position(truth) if truth else None
+
+        def work(job: Job) -> dict:
+            job.report(0.05, f"connecting to {len(plan['receivers'])} receivers")
+            caps = tdoa.capture(plan, seconds, client=app.cfg.client_name)
+            rejected = [{"url": c.url, "reason": c.error} for c in caps if c.error]
+            good = [c for c in caps if c.error is None]
+            (app.cfg.data_dir / "tdoa").mkdir(exist_ok=True)
+            path = app.cfg.data_dir / "tdoa" / f"tdoa_{int(f)}_{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.npz"
+            tdoa.save(caps, str(path), {"freq_hz": int(f), "plan": plan, "seconds": seconds})
+            if len(good) < 3:
+                raise UpstreamUnavailable(f"only {len(good)} receivers delivered good GPS-timed I/Q",
+                                          details={"rejected": rejected, "capture_path": str(path)})
+            job.report(0.8, "solving")
+            res = tdoa.solve(good, f)
+            out = _tdoa_outputs(res, path, f, tpos)
+            if rejected:
+                out["rejected"] = rejected
+            return out
+
+        return app.run_job("tdoa_locate", {"freq": f, "n": len(plan["receivers"])}, work, wait_s)
+
+    @mcp.tool(annotations=RO)
+    @safe
+    def tdoa_solve(capture_path: str, bbox: list[float] | None = None, step_deg: float | None = None,
+                   model_sigma_us: float | None = None, truth: str | None = None) -> dict[str, Any]:
+        """Re-solve a saved TDoA capture (no receivers contacted): change the grid (bbox [lat0, lat1, lon0,
+        lon1], step_deg) or the propagation-model uncertainty, or score against a known site."""
+        caps, meta = tdoa.load(capture_path)
+        res = tdoa.solve(caps, meta["freq_hz"], bbox=tuple(bbox) if bbox else None, step_deg=step_deg,
+                         model_sigma_s=model_sigma_us * 1e-6 if model_sigma_us is not None else None)
+        return _tdoa_outputs(res, capture_path, meta["freq_hz"], geo.parse_position(truth) if truth else None)
 
     # ---------------------------------------------------------------- knowledge / log
     @mcp.tool(annotations=RO)

@@ -136,6 +136,32 @@ def _check_refusal(kv: dict[str, str]) -> None:
         raise UpstreamUnavailable("KiwiSDR closed the session", details=kv)
 
 
+class ConnectionBudget:
+    """Public KiwiSDRs share an IP blocklist for abusive clients, and many short connections look like a
+    bot. Every new SND/W/F connection is counted per host and in total over a sliding hour."""
+
+    def __init__(self, per_host: int = 12, total: int = 40, window_s: float = 3600.0):
+        self.per_host, self.total, self.window = per_host, total, window_s
+        self._log: list[tuple[float, str]] = []
+        self._lock = threading.Lock()
+
+    def take(self, host: str) -> None:
+        now = time.time()
+        with self._lock:
+            self._log = [(t, h) for t, h in self._log if now - t < self.window]
+            n_host = sum(1 for _, h in self._log if h == host)
+            if n_host >= self.per_host:
+                raise EtiquetteLimit(f"{n_host} connections to {host} in the last hour",
+                                     hint="keep one station open and reuse it instead of reconnecting")
+            if len(self._log) >= self.total:
+                raise EtiquetteLimit(f"{len(self._log)} public-receiver connections in the last hour",
+                                     hint="slow down: rapid reconnects get clients blocklisted by KiwiSDR operators")
+            self._log.append((now, host))
+
+
+BUDGET = ConnectionBudget()
+
+
 class KiwiSource(Source):
     def __init__(self, url: str | None = None, host: str | None = None, port: int | None = None,
                  password: str = "", client_name: str = "listening-post", passband_hz: int = 5000):
@@ -163,6 +189,7 @@ class KiwiSource(Source):
 
     # lifecycle -------------------------------------------------------------
     def open(self) -> None:
+        BUDGET.take(self.host)
         self._snd = _KiwiSocket(self.host, self.port, self.secure, "SND", self.ts, self.password, self.ident)
         snd = self._snd
         # Handshake as kiwiclient does it: answer `sample_rate` with the rx setup, answer
@@ -191,9 +218,9 @@ class KiwiSource(Source):
             snd.close()
             if not snd.msgs:
                 raise EtiquetteLimit(
-                    "KiwiSDR accepted the connection but never started a session; its operator most likely "
-                    "does not allow API (non-browser) clients",
-                    hint="choose a receiver whose directory entry has ext_api > 0")
+                    "KiwiSDR accepted the connection but never started a session: its API-client slots may be "
+                    "full, it may not allow API clients, or this address may be on its blocklist",
+                    hint="do not retry this receiver soon; choose another one from find_receivers")
             raise UpstreamUnavailable("KiwiSDR handshake incomplete (no sample_rate/audio_rate)",
                                       received={k: v for k, v in snd.msgs.items() if len(v) < 80})
         self.center_hz = 10_000_000
@@ -311,6 +338,7 @@ class KiwiSource(Source):
         cf = (start_hz + stop_hz) / 2
         cf = min(max(cf, span / 2), FULL_SPAN_HZ - span / 2)
         # own session id: a W/F socket sharing the SND id takes the SND stream down with it when closed
+        BUDGET.take(self.host)
         wf = _KiwiSocket(self.host, self.port, self.secure, "W/F", (self.ts + 1 + int(time.time() * 10) % 100_000) & 0x7FFFFFFF,
                          self.password, self.ident)
         try:
