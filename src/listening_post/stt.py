@@ -57,7 +57,10 @@ def _model(name: str):
                              hint="models download from Hugging Face on first use; check network access")
 
 
-def transcribe(audio: np.ndarray, rate: int, *, model: str | None = None, language: str | None = None) -> dict:
+def transcribe(audio: np.ndarray, rate: int, *, model: str | None = None, language: str | None = None,
+               task: str = "transcribe") -> dict:
+    """task='translate' gives English text from speech in any language Whisper knows (local: nothing
+    leaves the machine)."""
     name = model or DEFAULT_MODEL
     m = _model(name)
     a = np.asarray(audio, dtype=np.float64)
@@ -68,8 +71,10 @@ def transcribe(audio: np.ndarray, rate: int, *, model: str | None = None, langua
     pk = float(np.percentile(np.abs(a), 99.5)) if len(a) else 0.0
     if pk > 0:
         a = a * (0.5 / pk)
+    if task not in ("transcribe", "translate"):
+        raise ValueError("task must be transcribe or translate")
     segs, info = m.transcribe(a.astype(np.float32), language=language, vad_filter=True, beam_size=5,
-                              condition_on_previous_text=False)
+                              condition_on_previous_text=False, task=task)
     kept, dropped = [], 0
     for s in segs:
         text = s.text.strip()
@@ -83,4 +88,4 @@ def transcribe(audio: np.ndarray, rate: int, *, model: str | None = None, langua
     device = next((k[1] for k in _models if k[0] == name), "?")
     return {"text": " ".join(x["text"] for x in kept), "segments": kept, "dropped_segments": dropped,
             "language": info.language, "language_probability": round(info.language_probability, 2),
-            "model": name, "device": device}
+            "model": name, "device": device, "task": task}

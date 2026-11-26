@@ -42,3 +42,17 @@ def test_noise_gives_no_transcript(offline_model):
     noise = np.random.default_rng(0).standard_normal(12_000 * 8).astype(np.float32) * 0.2
     r = stt.transcribe(noise, 12_000)
     assert r["text"] == "", r
+
+
+def test_translate_task_runs(offline_model):
+    r = stt.transcribe(_load(), 12_000, task="translate")
+    assert r["task"] == "translate" and r["text"]
+
+
+def test_translation_backends_reported():
+    from listening_post import translate
+    b = translate.backends()
+    assert "whisper (speech → English)" in b and "argos (text, local)" in b
+    if b["argos (text, local)"] == "not installed":
+        with pytest.raises(DecoderMissing):
+            translate.translate_text("Bonjour", "fr")

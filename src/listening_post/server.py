@@ -211,11 +211,12 @@ def build_server(app: App | None = None) -> tuple[MCPServer, App]:
     @safe
     def listen(station: str, freq: str | float | None = None, mode: str | None = None, duration_s: float = 10.0,
                bandwidth: str | float | None = None, transcribe: str = "auto", language: str | None = None,
-               wait_s: float | None = None) -> dict[str, Any]:
+               translate: bool = False, wait_s: float | None = None) -> dict[str, Any]:
         """Record demodulated audio to a WAV in the data directory and report level statistics. Defaults to
         the station's tuned frequency and mode. transcribe: auto (when the audio is speech-like and speech-to-text
         is installed) | yes | no. Transcripts come from Whisper with voice-activity filtering and a hallucination
-        filter; treat them as machine transcription of radio audio, not verbatim."""
+        filter; treat them as machine transcription of radio audio, not verbatim. translate=true also gives an
+        English translation of the speech (Whisper, local)."""
         if transcribe not in ("auto", "yes", "no"):
             raise BadParam("transcribe must be auto, yes or no")
         st = S.get(station)
@@ -245,6 +246,14 @@ def build_server(app: App | None = None) -> tuple[MCPServer, App]:
                         job.report(0.9, "transcribing")
                         tr = stt.transcribe(audio, dsp.AUDIO_RATE, language=language)
                         extra["transcript"] = tr
+                        if translate and tr.get("text"):
+                            if tr.get("language") == "en":
+                                extra["translation"] = {"text": tr["text"], "note": "already English"}
+                            else:
+                                job.report(0.95, "translating")
+                                tx = stt.transcribe(audio, dsp.AUDIO_RATE, language=tr.get("language"), task="translate")
+                                extra["translation"] = {"text": tx["text"], "from": tr.get("language"),
+                                                        "backend": "whisper (local)"}
                     elif transcribe == "yes":
                         raise DecoderMissing("speech-to-text is not installed",
                                              hint="pip install 'listening-post-mcp[stt]'")
@@ -657,6 +666,39 @@ def build_server(app: App | None = None) -> tuple[MCPServer, App]:
         PSKReporter reports, side by side, with how many of the three agree."""
         return dx_consensus_fn(app.events, app.spots, callsign, minutes, band)
 
+    def _poster():
+        from listening_post.spotpost import SpotPoster
+        if getattr(app, "_poster", None) is None:
+            app._poster = SpotPoster(app.events, app.spots, app.cfg.dx_callsign)
+        return app._poster
+
+    @mcp.tool()
+    @safe
+    def dx_spot_draft(call: str, freq: str | float, comment: str = "", evidence: str | None = None) -> dict[str, Any]:
+        """Prepare a DX cluster spot. Off unless DX_CALLSIGN is set. Needs a confirmed decode of `call` within
+        3 kHz in the last 30 min (found automatically, or give evidence=ev-N). Sends nothing: it returns a draft
+        handle to show the user before posting."""
+        return _poster().draft(call, parse_freq(freq), comment, evidence)
+
+    @mcp.tool(annotations=ToolAnnotations(openWorldHint=True, destructiveHint=False))
+    @safe
+    def dx_spot_post(draft: str, confirm: bool = False) -> dict[str, Any]:
+        """Publish a drafted spot to the DX cluster network as DX_CALLSIGN — only with confirm=true and only after
+        the user has seen the draft. One per 5 minutes, 10 per day. Reads the spot back from DX Summit and says
+        whether it appeared."""
+        return _poster().post(draft, confirm)
+
+    @mcp.tool(annotations=RO)
+    @safe
+    def translate_text(text: str, source: str, target: str = "en") -> dict[str, Any]:
+        """Translate decoded text (NAVTEX, transcripts, keyboard-mode traffic) with a local backend (Argos
+        Translate, when installed). No cloud backend is enabled: radio content does not leave the machine.
+        For speech, use listen(translate=true)."""
+        from listening_post import translate as tr_mod
+        res = tr_mod.translate_text(text, source, target)
+        res["event"] = app.events.add("translation", summary=res["text"][:120], payload=res)
+        return res
+
     @mcp.tool(annotations=RO)
     @safe
     def great_circle(to: str, frm: str | None = None) -> dict[str, Any]:
@@ -691,8 +733,11 @@ def build_server(app: App | None = None) -> tuple[MCPServer, App]:
     @mcp.tool(annotations=RO)
     @safe
     def decoder_status() -> dict[str, Any]:
-        """Every decoder with modes, stability, install state and install hints."""
-        return {"decoders": registry.status()}
+        """Every decoder with modes, stability, measured quality, install state and hints; plus the speech-to-text
+        and translation backends."""
+        from listening_post import stt, translate as tr_mod
+        return {"decoders": registry.status(), "speech_to_text": "installed" if stt.available() else "not installed",
+                "translation": tr_mod.backends()}
 
     # ---------------------------------------------------------------- jobs
     @mcp.tool(annotations=RO)
