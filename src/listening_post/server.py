@@ -15,6 +15,7 @@ from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from listening_post import bandplan, capture, correlate, dsp, geo, hunt
 from listening_post.directory import Directory
 from listening_post.lookups import Lookups
+from listening_post.spots import Spots, consensus as dx_consensus_fn
 from listening_post.config import Config
 from listening_post.decoders import registry
 from listening_post.errors import BadParam, CapabilityMissing, DecoderMissing, EtiquetteLimit, LPError
@@ -44,6 +45,7 @@ class App:
     stations: StationManager
     directory: Directory
     lookups: Lookups
+    spots: Spots
 
     @classmethod
     def create(cls, cfg: Config | None = None, db_path: str | None = None, *, fetch=None,
@@ -54,7 +56,8 @@ class App:
         events = EventStore(db_path or cfg.db_path)
         return cls(cfg, events, JobManager(), StationManager(cfg, events),
                    Directory(cfg.data_dir / "directory.sqlite", cfg.client_name, fetch=fetch),
-                   Lookups(cfg.data_dir, cfg.client_name, fetch=fetch, cty_text=cty_text))
+                   Lookups(cfg.data_dir, cfg.client_name, fetch=fetch, cty_text=cty_text),
+                   Spots(cfg.client_name, fetch=fetch))
 
     def qth(self) -> tuple[float, float] | None:
         return geo.parse_position(self.cfg.qth) if self.cfg.qth else None
@@ -493,6 +496,28 @@ def build_server(app: App | None = None) -> tuple[MCPServer, App]:
         if here and there:
             res["path"] = {**geo.path(here, there), "to": "licence location" if lic.get("lat") is not None else "entity centre"}
         return res
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True))
+    @safe
+    def dx_spots(band: str | None = None, call: str | None = None, mode: str | None = None, limit: int = 30) -> dict[str, Any]:
+        """Recent DX cluster spots (DX Summit, read-only, cached 60 s). band: 160m…2m; call: spotted callsign;
+        mode: text match on the spot comment (FT8, CW…)."""
+        return app.spots.dx_spots(band=band, call=call, mode=mode, limit=limit)
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True))
+    @safe
+    def psk_reports(callsign: str, role: str = "sender", minutes: int = 15, mode: str | None = None,
+                    limit: int = 100) -> dict[str, Any]:
+        """PSKReporter reception reports: who heard `callsign` (role=sender), what it heard (receiver), or
+        either, over the last `minutes`. Cached 5 minutes per query, as PSKReporter asks."""
+        return app.spots.psk_reports(callsign, role=role, minutes=minutes, mode=mode, limit=limit)
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True))
+    @safe
+    def dx_consensus(callsign: str, minutes: int = 30, band: str | None = None) -> dict[str, Any]:
+        """Is a station really on the air? Our own confirmed decodes mentioning it, DX cluster spots and
+        PSKReporter reports, side by side, with how many of the three agree."""
+        return dx_consensus_fn(app.events, app.spots, callsign, minutes, band)
 
     @mcp.tool(annotations=RO)
     @safe

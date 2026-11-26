@@ -31,6 +31,19 @@ def fake_fetch(calls):
             return json.dumps(HAMDB_NONE)
         if "callook.info" in url:
             return json.dumps({"status": "INVALID"})
+        if "dxsummit" in url:
+            return json.dumps([
+                {"info": "FT8 -12 dB", "dx_country": "Madeira Islands", "dx_latitude": 32.75, "dx_longitude": 16.95,
+                 "de_call": "W1XYZ-@", "frequency": 7074.0, "time": "2026-11-26T21:19:35", "dx_call": "CT3IQ"},
+                {"info": "CW", "dx_country": "France", "frequency": 14025.0, "time": "2026-11-26T21:18:00",
+                 "dx_call": "F4HIK", "de_call": "K1AB"}])
+        if "pskreporter" in url:
+            return ('<?xml version="1.0"?><receptionReports>'
+                    '<receptionReport receiverCallsign="ZL1ROT" receiverLocator="RF81" senderCallsign="CT3IQ" '
+                    'senderLocator="IM12" frequency="7075123" flowStartSeconds="1795727000" mode="FT8" sNR="-14"/>'
+                    '<receptionReport receiverCallsign="G4ABC" receiverLocator="IO91" senderCallsign="CT3IQ" '
+                    'senderLocator="IM12" frequency="7075120" flowStartSeconds="1795727100" mode="FT8" sNR="3"/>'
+                    '</receptionReports>')
         if url.endswith("/status"):
             return "status=active\noffline=no\nusers=1\nusers_max=4\nname=Test Kiwi North\n"
         raise OSError(f"unexpected URL {url}")
@@ -97,3 +110,21 @@ def test_great_circle_tool(kapp):
     (r,) = call(kapp, ("great_circle", {"to": "OF78"}))
     res = ok(r)
     assert res["from"]["grid"].startswith("EN34") and res["short_path"]["distance_km"] > 14000
+
+
+def test_spots_and_consensus(kapp):
+    kapp.events.add("decode", station="st-1", confirmed=True, f_center=7_074_000,
+                    payload={"decoder": "ft8", "valid": True,
+                             "messages": [{"message": "CQ CT3IQ IM12", "rf_hz": 7_075_120, "snr_db": -9}]})
+    dx, psk, cons = call(kapp, ("dx_spots", {"band": "40m"}), ("psk_reports", {"callsign": "ct3iq"}),
+                         ("dx_consensus", {"callsign": "CT3IQ"}))
+    d = ok(dx)
+    assert d["count"] == 1 and d["spots"][0]["dx_call"] == "CT3IQ" and d["spots"][0]["dx_lon"] == -16.95
+    p = ok(psk)
+    assert p["count"] == 2 and p["reports"][0]["receiver"] == "G4ABC" and p["reports"][0]["snr_db"] == 3
+    c = ok(cons)
+    assert c["agreeing_sources"] == 3 and c["ours"][0]["text"] == "CQ CT3IQ IM12"
+    # cached: a second PSKReporter query inside 5 minutes does not refetch
+    n = sum("pskreporter" in u for u in kapp._calls)
+    call(kapp, ("psk_reports", {"callsign": "CT3IQ"}))
+    assert sum("pskreporter" in u for u in kapp._calls) == n
