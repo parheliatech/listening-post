@@ -93,7 +93,7 @@ def test_typed_errors(app):
         app, ("identify_frequency", {"freq": "14.074"}),
         ("station_open", {"kind": "sim"}),
         ("tune", {"station": "st-9", "freq": "100M"}),
-        ("station_open", {"kind": "websdr"}))
+        ("station_open", {"kind": "carrier-pigeon"}))
     assert bad.is_error and bad.structured_content["error"] == "bad_freq"
     assert "14.074 MHz" in bad.structured_content["hint"]
     assert nost.is_error and nost.structured_content["error"] == "not_found"

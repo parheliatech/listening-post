@@ -20,7 +20,7 @@ decodes, you interpret. Never state what a signal *is* without a decode or measu
 
 | Tool | Use |
 |---|---|
-| `station_open(kind, params, task)` | `sim` (synthetic scene), `file` (`{path}`; `.json` sidecar supplies centre/rate), `rtl_tcp` (local dongle; `{gain_db}`), `kiwisdr` (`{url}`), `openwebrx` (`{url}`; audio + FFT of the current profile only) → `st-N` |
+| `station_open(kind, params, task)` | `sim` (synthetic scene), `file` (`{path}`; `.json` sidecar supplies centre/rate), `rtl_tcp` (local dongle; `{gain_db}`), `kiwisdr` (`{url}`), `openwebrx` (`{url}`; audio + FFT of the current profile only), `spyserver` (`{host, port}`; I/Q window inside the server's band), `websdr` (`{url}`; 8 kHz audio only) → `st-N` |
 | `station_status` / `station_list` / `station_close` | capabilities (I/Q vs audio vs FFT, range), health, GPS, public-session timers |
 | `tune(st, freq, mode, bandwidth)`, `set_dsp(st, gain_db \| agc)` | modes AM NFM WFM USB LSB CW IQ; freq as Hz or `'7.074 MHz'`; unsupported DSP fields are listed |
 | `scan_band(st, start, stop, dwell_s)` | signals with `sig-N` handles: centre, `bw99_hz`, SNR, duty, bursts, tags, decoder `hints` |
@@ -37,7 +37,11 @@ decodes, you interpret. Never state what a signal *is* without a decode or measu
 | `dx_consensus(callsign)` | own confirmed decodes + cluster + PSKReporter: is it really on the air? |
 | `identify_frequency(freq)` | band plan, named channels, FT8/FT4/PSK31 sub-bands — a prior only |
 | `find_receivers(freq, near, gps, tdoa, free, ping)` | public KiwiSDR / OpenWebRX / WebSDR, nearest first (LP_QTH) |
-| `lookup_callsign(call)`, `great_circle(to, frm)` | DXCC/zones (offline) + US licence record; bearings and distance |
+| `lookup_callsign(call)`, `great_circle(to, frm)` | DXCC/zones (offline) + licence record (QRZ if configured, else HamDB/Callook); bearings and distance |
+| `sat_passes(satellite)`, `sat_capture(st, satellite)` | passes over LP_QTH; Doppler-tracked recording of a pass with per-chunk decoding (ISS APRS) |
+| `tdoa_plan(freq, near)`, `tdoa_locate(freq, plan, truth)`, `tdoa_solve(capture_path)` | GPS-timed location with 3–6 KiwiSDRs (explicit request only; 10-min cooldown) |
+| `translate_text(text, source)` | local text translation when installed; speech: `listen(translate=true)` |
+| `dx_spot_draft(call, freq)`, `dx_spot_post(draft, confirm)` | publish a spot as DX_CALLSIGN — only after the user has seen the draft and said yes |
 | `log_search(...)`, `decoder_status()`, `job_status(job, wait_s)`, `job_cancel(job)` | event log, decoder install state, long jobs |
 
 ## Hunting loop
@@ -90,6 +94,13 @@ current profile: changing it would retune the SDR for every listener, so it is r
 Experimental decoders (Olivia, NAVTEX, PACTOR I) never mark a signal confirmed: report their text
 as "experimental decode" and say which SNR range it is reliable in. Transcripts from `listen` are
 machine transcription of radio audio: quote them as such.
+
+## Publishing and location
+
+- `dx_spot_post` publishes to the worldwide cluster under the user's callsign: always show the draft line and
+  get an explicit yes first. It needs a confirmed decode of the call as evidence.
+- `tdoa_locate` holds slots on several volunteer receivers at once: run it only when asked, and report the 50 %
+  region size, not just the best point.
 
 ## Known limits
 

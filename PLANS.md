@@ -102,6 +102,15 @@ Status: v2 (2026-11-25) · Implements `SPEC.md` v2 · Previous alternatives anal
 | 4e | Translation | pluggable; local first; cloud opt-in | transcript + translation logged against event |
 | 4f | DX spot posting | off by default; draft → confirm; needs supporting confirmed decode; rate-limited; read-back | one real spot posted and read back |
 
+**Status (2026-11-26): all six built; two exits wait on you.** 148 tests green offline. 35 tools.
+- 4a QRZ: session login/renewal, first in the chain when QRZ_USER/QRZ_KEY are set, credentials never surfaced. Exit (merged record names its source) shown with fakes; live needs a QRZ XML subscription.
+- 4b WebSDR: headless (bandinfo.js + vendored /~~stream client, now identifying as listening-post and giving up after 5 failures). **Exit met live:** Twente WebSDR 24 FT8 decodes, OpenWebRX 21, 18 shared in the same slot via correlate_signals.
+- 4c SpyServer: protocol 2.0.1700 from scratch, no device control unless granted. **Exit met live:** public Airspy HF+ SpyServer, FM broadcast scanned and classified.
+- 4d Satellites: Celestrak TLEs, skyfield passes, chunked Doppler-retuned capture with per-chunk decode. Exit (ISS APRS pass decoded) needs LP_QTH set and a pass with ISS APRS active — the indoor antenna may not be enough.
+- 4e Translation: Whisper speech→English locally; Argos for text when installed; no cloud backend.
+- 4f DX spots: draft → confirm → post → DX Summit read-back, gated by DX_CALLSIGN, evidence, rate limits. Exit (one real spot) needs your callsign and your go-ahead.
+- Phase 3.5 live TDoA still pending (KiwiSDR block, see Phase 3.5).
+
 ## Testing tiers
 
 - **Tier 0 (CI):** simulator + fixtures; no hardware, no network.
