@@ -86,7 +86,7 @@ def default_scene() -> list[SimSignal]:
         SimSignal(7_200_000, "lsb", -76, "speech:5", label="analog_voice"),
     ]
     if fix.exists():
-        scene.append(SimSignal(7_074_000, "usb", -82, f"wav:{fix}", label="ft8"))
+        scene.append(SimSignal(7_074_000, "usb", -74, f"wav:{fix}", label="ft8"))
     return scene
 
 
@@ -94,7 +94,8 @@ class SimSource(Source):
     """Simulated RTL-SDR-like receiver."""
 
     def __init__(self, scene: list[SimSignal] | None = None, sample_rate: int = 2_400_000, seed: int = 0,
-                 noise_db: float = -72.0, spurs: bool = True, adc_bits: int = 8, center_hz: int = 100_000_000):
+                 noise_db: float = -62.0, spurs: bool = True, adc_bits: int = 8, center_hz: int = 100_000_000,
+                 start_s: float = 1.0):
         super().__init__()
         self.scene = default_scene() if scene is None else scene
         self.fs = sample_rate
@@ -102,7 +103,8 @@ class SimSource(Source):
         self.spurs = spurs
         self.adc_bits = adc_bits
         self._rng = np.random.default_rng(seed)
-        self._t = 0  # virtual sample clock
+        # virtual sample clock; starts past the scene's lead-in silences so short captures see content
+        self._t = int(start_s * sample_rate)
         self.center_hz = center_hz
         self.gain_db = 29.7
         self.caps = Capabilities(kind="sim", provides_iq=True, provides_audio=False, provides_wideband_fft=False,
