@@ -23,6 +23,9 @@ class Config:
     public_idle_disconnect_s: float = _env_float("LP_PUBLIC_IDLE_S", 5 * 60)
     max_tool_block_s: float = _env_float("LP_MAX_TOOL_BLOCK_S", 55)
     qth: str | None = os.environ.get("LP_QTH")  # "lat,lon" or Maidenhead locator
+    qrz_user: str | None = os.environ.get("QRZ_USER")
+    qrz_key: str | None = field(default=os.environ.get("QRZ_KEY"), repr=False)  # QRZ XML password; never logged
+    dx_callsign: str | None = os.environ.get("DX_CALLSIGN")  # required before any DX spot can be posted
     rtl_tcp_bin: str = os.environ.get("LP_RTL_TCP", "rtl_tcp")
 
     def ensure_dirs(self) -> None:

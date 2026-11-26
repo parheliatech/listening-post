@@ -128,3 +128,62 @@ def test_spots_and_consensus(kapp):
     n = sum("pskreporter" in u for u in kapp._calls)
     call(kapp, ("psk_reports", {"callsign": "CT3IQ"}))
     assert sum("pskreporter" in u for u in kapp._calls) == n
+
+
+QRZ_NS = 'xmlns="http://xmldata.qrz.com"'
+
+
+def qrz_fetch(log, *, expire_first=False, bad_login=False):
+    state = {"logins": 0, "lookups": 0}
+
+    def fetch(url):
+        log.append(url)
+        if "password=" in url:
+            state["logins"] += 1
+            if bad_login:
+                return f'<QRZDatabase {QRZ_NS}><Session><Error>Username/password incorrect</Error></Session></QRZDatabase>'
+            return f'<QRZDatabase {QRZ_NS}><Session><Key>k{state["logins"]}</Key></Session></QRZDatabase>'
+        if "callsign=" in url:
+            state["lookups"] += 1
+            if expire_first and state["lookups"] == 1:
+                return f'<QRZDatabase {QRZ_NS}><Session><Error>Session Timeout</Error></Session></QRZDatabase>'
+            return (f'<QRZDatabase {QRZ_NS}><Callsign><call>DL1ABC</call><fname>Hans</fname><name>Muster</name>'
+                    '<addr1>Hauptstr 1</addr1><addr2>Berlin</addr2><country>Germany</country><grid>JO62qm</grid>'
+                    '<lat>52.5</lat><lon>13.4</lon><cqzone>14</cqzone><ituzone>28</ituzone></Callsign>'
+                    '<Session><Key>k1</Key></Session></QRZDatabase>')
+        if "hamdb" in url or "callook" in url:
+            raise AssertionError("QRZ answered: the chain must stop there")
+        raise OSError(url)
+    return fetch, state
+
+
+def test_qrz_lookup_with_session_renewal(tmp_path):
+    from listening_post.lookups import Lookups
+    log = []
+    fetch, state = qrz_fetch(log, expire_first=True)
+    L = Lookups(tmp_path, fetch=fetch, cty_text=(FIX / "cty_sample.dat").read_text(), qrz_user="me", qrz_key="s3cret")
+    r = L.lookup("DL1ABC")
+    assert r["answered_by"] == "QRZ" and r["licence"]["grid"] == "JO62qm" and r["licence"]["name"] == "Hans Muster"
+    assert "Hauptstr" not in json.dumps(r)  # street address dropped
+    assert state["logins"] == 2  # expired session → one re-login
+    assert "s3cret" not in json.dumps(r)
+
+
+def test_qrz_bad_login_falls_through_without_leaking(tmp_path):
+    from listening_post.lookups import Lookups
+    log = []
+    fetch, _ = qrz_fetch(log, bad_login=True)
+
+    def chained(url):  # QRZ refuses; the free services answer
+        if "qrz.com" in url:
+            return fetch(url)
+        return fake_fetch([])(url)
+    L = Lookups(tmp_path, fetch=chained, cty_text=(FIX / "cty_sample.dat").read_text(), qrz_user="me", qrz_key="s3cret")
+    r = L.lookup("W1AW")
+    assert r["answered_by"] == "HamDB" and "QRZ" in r["lookup_errors"]
+    assert "s3cret" not in json.dumps(r) and "incorrect" in r["lookup_errors"]["QRZ"]
+
+
+def test_qrz_not_used_without_credentials(kapp):
+    (r,) = call(kapp, ("lookup_callsign", {"call": "W1AW"}))
+    assert ok(r)["answered_by"] == "HamDB" and not any("qrz.com" in u for u in kapp._calls)

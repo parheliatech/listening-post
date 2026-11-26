@@ -13,6 +13,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -121,7 +122,8 @@ def base_call(call: str) -> tuple[str, str]:
 
 
 class Lookups:
-    def __init__(self, data_dir: Path, client_name: str = "listening-post", fetch=None, cty_text: str | None = None):
+    def __init__(self, data_dir: Path, client_name: str = "listening-post", fetch=None, cty_text: str | None = None,
+                 qrz_user: str | None = None, qrz_key: str | None = None):
         self.dir = Path(data_dir)
         self.client = client_name
         self._fetch = fetch or self._http
@@ -129,6 +131,52 @@ class Lookups:
         self._db = sqlite3.connect(str(self.dir / "lookups.sqlite"), check_same_thread=False)
         self._db.execute("CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, t REAL, value TEXT)")
         self._lock = threading.Lock()
+        self._qrz_user, self._qrz_key = qrz_user, qrz_key
+        self._qrz_session: str | None = None
+
+    # ------------------------------------------------------------------ QRZ XML (subscription; optional)
+    QRZ_URL = "https://xmldata.qrz.com/xml/current/"
+
+    def _qrz_get(self, params: dict) -> ET.Element:
+        root = ET.fromstring(self._fetch(self.QRZ_URL + "?" + urllib.parse.urlencode(params)))
+        for el in root.iter():  # drop the XML namespace
+            el.tag = el.tag.split("}", 1)[-1]
+        return root
+
+    def _qrz_login(self) -> str:
+        root = self._qrz_get({"username": self._qrz_user, "password": self._qrz_key, "agent": self.client})
+        sess = root.find("Session")
+        key = sess.findtext("Key") if sess is not None else None
+        if not key:
+            err = (sess.findtext("Error") if sess is not None else None) or "no session key"
+            # never echo credentials: only QRZ's own error text
+            raise UpstreamUnavailable(f"QRZ login failed: {err}", hint="check QRZ_USER / QRZ_KEY (XML subscription)")
+        self._qrz_session = key
+        return key
+
+    def qrz(self, call: str) -> dict | None:
+        if not (self._qrz_user and self._qrz_key):
+            return None
+
+        def go():
+            for attempt in (0, 1):
+                key = self._qrz_session or self._qrz_login()
+                root = self._qrz_get({"s": key, "callsign": call})
+                err = root.findtext("Session/Error") or ""
+                if "session" in err.lower():  # "Session Timeout", "Invalid session key"
+                    self._qrz_session = None  # expired: log in again once
+                    continue
+                c = root.find("Callsign")
+                if c is None:
+                    return None
+                g = lambda k: (c.findtext(k) or "").strip() or None  # noqa: E731
+                name = " ".join(x for x in (g("fname"), g("name")) if x) or None
+                return {"callsign": g("call"), "name": name, "class": g("class"), "expires": g("expdate"),
+                        "grid": g("grid"), "lat": _f(g("lat")), "lon": _f(g("lon")), "city": g("addr2"),
+                        "state": g("state"), "country": g("country") or g("land"), "dxcc": g("dxcc"),
+                        "cq_zone": g("cqzone"), "itu_zone": g("ituzone")}
+            return None
+        return self._cached(f"qrz:{call}", go)[0]
 
     def _http(self, url: str) -> str:
         req = urllib.request.Request(url, headers={"User-Agent": self.client})
@@ -212,7 +260,9 @@ class Lookups:
             out["sources"].append("cty.dat (offline prefix table)")
         record, errors = None, {}
         if online:
-            for name, fn in (("HamDB", self.hamdb), ("Callook", self.callook)):
+            chain = ([("QRZ", self.qrz)] if self._qrz_user and self._qrz_key else []) + \
+                [("HamDB", self.hamdb), ("Callook", self.callook)]
+            for name, fn in chain:
                 try:
                     record = fn(lic_call)
                 except Exception as e:  # a down service must not hide the others

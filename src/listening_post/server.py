@@ -58,7 +58,8 @@ class App:
         events = EventStore(db_path or cfg.db_path)
         return cls(cfg, events, JobManager(), StationManager(cfg, events),
                    Directory(cfg.data_dir / "directory.sqlite", cfg.client_name, fetch=fetch),
-                   Lookups(cfg.data_dir, cfg.client_name, fetch=fetch, cty_text=cty_text),
+                   Lookups(cfg.data_dir, cfg.client_name, fetch=fetch, cty_text=cty_text,
+                           qrz_user=cfg.qrz_user, qrz_key=cfg.qrz_key),
                    Spots(cfg.client_name, fetch=fetch))
 
     def qth(self) -> tuple[float, float] | None:
@@ -568,7 +569,7 @@ def build_server(app: App | None = None) -> tuple[MCPServer, App]:
     @safe
     def lookup_callsign(call: str, online: bool = True) -> dict[str, Any]:
         """DXCC entity, zones and continent from the offline prefix table (AD1C cty.dat), plus the licence
-        record from HamDB or Callook (US) when online. States which source answered. With LP_QTH set, adds
+        record from QRZ (when QRZ_USER/QRZ_KEY are set), else HamDB or Callook (US), when online. States which source answered. With LP_QTH set, adds
         short/long-path bearing and distance to the station's grid (or the entity centre)."""
         res = app.lookups.lookup(call, online=online)
         here = app.qth()
