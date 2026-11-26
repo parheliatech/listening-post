@@ -139,7 +139,16 @@ def parse_rtl433(text: str) -> list[dict]:
         if "model" not in d:
             continue
         d["checked"] = d.get("mic") in ("CRC", "CHECKSUM", "PARITY", "DIGEST") or "mic" not in d
+        # sensors repeat each transmission several times: keep one message with a repeat count
+        key = json.dumps({k: v for k, v in d.items() if k not in ("time", "rssi", "snr", "noise", "freq")}, sort_keys=True)
+        prev = next((o for o in out if o.get("_key") == key), None)
+        if prev is not None:
+            prev["repeats"] = prev.get("repeats", 1) + 1
+            continue
+        d["_key"] = key
         out.append(d)
+    for o in out:
+        o.pop("_key", None)
     return out
 
 

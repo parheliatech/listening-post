@@ -88,6 +88,12 @@ def test_missing_binary_is_reported(monkeypatch):
     assert getattr(e.value, "code", "") == "decoder_missing" and "apt install multimon-ng" in e.value.hint
 
 
+def test_rtl433_repeats_collapse():
+    line = '{"time": "@%ss", "model": "Oregon-THGR810", "id": 1, "temperature_C": 22.8, "mic": "CHECKSUM", "rssi": %s}'
+    msgs = external.parse_rtl433("\n".join(line % (t, r) for t, r in ((0.1, -1), (0.2, -2), (0.3, -1))))
+    assert len(msgs) == 1 and msgs[0]["repeats"] == 3
+
+
 def test_parsers_ignore_noise_lines():
     assert external.parse_multimon("multimon-ng 1.3\nEnabled demodulators: POCSAG1200\n") == []
     assert external.parse_rtl433("not json\n{\"x\": 1}\n") == []
