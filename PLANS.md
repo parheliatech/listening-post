@@ -34,6 +34,15 @@ Status: v2 (2026-11-25) · Implements `SPEC.md` v2 · Previous alternatives anal
 - Hermes companion skill v1 (tool cheatsheet + hypothesis playbook), written alongside.
 - **Exit:** dongle scan of 88–108 MHz lists stations with spurs rejected; FT8 decode from a live KiwiSDR; `pytest` green offline.
 
+**Status: done 2026-11-26** (one item deferred). 57 tests green offline (~45 s). Exit checks run live through the MCP tool layer:
+- Dongle 88–108 MHz: 41 stations in 21 s, all on the US odd-tenth grid; clip-driven gain back-off on 8 hops, no overload. Two per-hop spectrum recordings are now replay fixtures.
+- KiwiSDR ZL1ROT 7.074 MHz: `decode` aligned to the next slot and returned 20 CRC-checked FT8 messages (confirmed). `scan_band` on the waterfall: 40 m in 4 s, 21 signals, FT8 sub-band hinted.
+- Tools (14): `station_open/close/list/status`, `tune`, `set_dsp`, `scan_band`, `listen`, `decode`, `identify_frequency`, `log_search`, `decoder_status`, `job_status/cancel`. stdio and streamable HTTP. Companion skill: `skills/listening-post/SKILL.md`.
+- Findings that change later work:
+  - **Dense real bands broke naive grouping.** One 17 MHz "signal" came from a 150 kHz floor window plus a self-growing merge rule. Fixed with half-hop floor windows, merges sized from original runs, and a narrow/weak/close satellite rule (FM excursions, OOK sidebands, HD-Radio sidebands). Overlapping adjacent stations (e.g. 100.7 + 100.9) can still come out as one detection. Phase 2's per-signal analysis should split them.
+  - Long captures stream through a seam-free decimator from a gap-free ring reader; full-rate I/Q for a 15 s slot (~290 MB) is never held in memory.
+- **Deferred:** spur-map calibration (terminated-antenna run). Spur tagging uses only the 28.8 MHz harmonic list for now → do it with the Phase 2 dongle demo.
+
 ## Phase 2 — Signal hunting + multi-station (4–5 days)
 
 - `analyze_signal` feature extractor (envelope, spectral shape, FSK tones, symbol rate, PSK order, OFDM, burst timing, chirp).
