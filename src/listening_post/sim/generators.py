@@ -107,3 +107,52 @@ def psk31(text: str, carrier_hz: float = 1000.0, lead_s: float = 1.0) -> np.ndar
     amp = np.concatenate([a * shape + b * (1 - shape) for a, b in zip(sym[:-1], sym[1:])])
     t = np.arange(len(amp)) / RATE
     return (0.5 * amp * np.cos(2 * np.pi * carrier_hz * t)).astype(np.float32)
+
+
+def pseudo_speech(duration_s: float = 8.0, seed: int = 0) -> np.ndarray:
+    """Speech-like audio: glottal pulse train (100–180 Hz, drifting pitch) through moving formants,
+    with a 3–5 Hz syllabic envelope and pauses. Not intelligible, but it has the statistics
+    the voice detector looks for (syllabic modulation, pitch, formant structure)."""
+    from scipy import signal as sps
+
+    rng = np.random.default_rng(seed)
+    n = int(duration_s * RATE)
+    t = np.arange(n) / RATE
+    f0 = 140 + 30 * np.sin(2 * np.pi * 0.3 * t + rng.uniform(0, 6)) + 10 * rng.standard_normal()
+    phase = np.cumsum(f0 / RATE)
+    pulses = (np.diff(np.floor(phase), prepend=0) > 0).astype(np.float64)
+    src = sps.lfilter([1.0], [1.0, -0.97], pulses) + 0.05 * rng.standard_normal(n)  # glottal tilt + breath
+    out = np.zeros(n)
+    seg = int(RATE / 4.0)  # ~4 syllables per second
+    formants = [(730, 1090, 2440), (270, 2290, 3010), (300, 870, 2240), (530, 1840, 2480), (570, 840, 2410)]
+    for i in range(0, n, seg):
+        f1, f2, f3 = formants[rng.integers(len(formants))]
+        chunk = src[i:i + seg]
+        y = np.zeros(len(chunk))
+        for f, bw in ((f1, 90), (f2, 110), (f3, 170)):
+            r = np.exp(-np.pi * bw / RATE)
+            y += sps.lfilter([1 - r], [1, -2 * r * np.cos(2 * np.pi * f / RATE), r * r], chunk)
+        out[i:i + seg] = y
+    syll = 0.5 * (1 - np.cos(2 * np.pi * 4.0 * t)) ** 1.5
+    words = (np.sin(2 * np.pi * 0.45 * t + rng.uniform(0, 6)) > -0.6).astype(np.float64)
+    words = np.convolve(words, np.hanning(601) / np.hanning(601).sum(), mode="same")
+    out *= syll * words
+    b, a = sps.butter(4, [300, 3000], btype="band", fs=RATE)
+    out = sps.lfilter(b, a, out)
+    return (0.8 * out / max(1e-9, np.max(np.abs(out)))).astype(np.float32)
+
+
+def afsk1200_bits(duration_s: float = 1.0, seed: int = 0) -> np.ndarray:
+    """Bell 202 AFSK (mark 1200 Hz, space 2200 Hz, 1200 Bd), NRZI, flag preamble then random payload."""
+    rng = np.random.default_rng(seed)
+    nbits = int(duration_s * 1200)
+    flags = np.tile([0, 1, 1, 1, 1, 1, 1, 0], 24)
+    data = np.concatenate([flags, rng.integers(0, 2, max(0, nbits - len(flags)))])[:nbits]
+    level, tones = 1, []
+    for b in data:  # NRZI: 0 → toggle, 1 → hold
+        if b == 0:
+            level ^= 1
+        tones.append(1200.0 if level else 2200.0)
+    sps_ = RATE / 1200
+    freq = np.repeat(tones, int(round(sps_)))
+    return (0.8 * np.sin(2 * np.pi * np.cumsum(freq) / RATE)).astype(np.float32)

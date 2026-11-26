@@ -12,3 +12,11 @@ Synthetic signals (CW, RTTY, PSK31) are generated deterministically by `listenin
 
 - `rtl_sdr -g 0` selects **automatic** gain, not 0 dB; at this site it drives the ADC into ~53 % clipping. Even 8.7 dB manual gain clips ~43 % in the FM band; 2.7 dB is clean. A strong local FM transmitter dominates the front end, so `scan_band` must measure ADC clipping and back off gain before trusting any detection (added to PLANS Phase 1).
 - Off-air CW and a KiwiSDR-recorded FT8 slot are Tier 2 captures scheduled with the KiwiSDR client work in Phase 1.
+
+## KiwiSDR off-air
+
+| Path | What | Source / provenance | Expected |
+|---|---|---|---|
+| `kiwi/ft8_zl1rot_7074k_20261126T155545Z.cf32` (+ `.wav`, `.json`) | 15.6 s complex I/Q, 11998.8 S/s, centre 7.0755 MHz (FT8 dial 7.074 + 1.5 kHz), GPS-locked; `.wav` is the USB audio derived from it | Public KiwiSDR ZL1ROT, Rotorua NZ (sdr.rogerh.co.nz:8073, operator allows API clients, ext_api=4), via listening_post KiwiSource, slot 15:55:45 UTC 2026-11-26 | 16 FT8 decodes listed in `.json`; dt ≈ 2.2 s reflects ~1.1 s receiver+network latency plus the 0.6 s early start |
+
+KiwiSDR notes: receivers whose operator sets `ext_api_nchans=0` (directory field `ext_api`) refuse API clients — on the API path the session never starts; on the browser path (`/kiwi/`) the server drops it after ~10 s with `too_busy=0`. listening-post always uses the API path and identifies itself; pick receivers with `ext_api > 0`.

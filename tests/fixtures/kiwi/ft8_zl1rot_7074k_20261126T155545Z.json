@@ -1,0 +1,28 @@
+{
+ "receiver": "http://sdr.rogerh.co.nz:8073",
+ "grid": "RF81au",
+ "dial_hz": 7074000,
+ "iq_center_hz": 7075500,
+ "iq_rate": 11999.042384,
+ "slot_start_utc": 1795708545,
+ "capture_note": "capture began ~0.6 s before slot start",
+ "decodes": [
+  "4U1ITU BD4VNB OM93",
+  "CQ 9A5E JN75",
+  "CQ 9M2ZDX OJ15",
+  "CQ BG2LZP PN15",
+  "CQ BI1TX OM89",
+  "CQ RA3LAT KO65",
+  "CQ SP7AH KO00",
+  "CQ SQ5NAP KO02",
+  "CQ SX200H",
+  "CQ UB9MEU MO64",
+  "CQ VK2LAW QF56",
+  "I4OQA F4BYA R-16",
+  "I4OQA VA7QI CO70",
+  "LY3BFH RM5F 73",
+  "YI5THA HA9PP KN07",
+  "YI5THA UA0SR OO22"
+ ],
+ "decoder": "listening_post MultiPassFt8 passes=3"
+}
