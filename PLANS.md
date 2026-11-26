@@ -1,0 +1,83 @@
+# Listening Post — Implementation plan
+
+Status: v2 (2026-11-25) · Implements `SPEC.md` v2 · Previous alternatives analysis: `docs/archive/PLANS.v1.md`
+
+**Approach.** Start a new `listening_post` package and vendor selected OmniSDR modules into it (MIT, headers kept), rather than forking the GUI application. Thin FastMCP tool layer over a `StationManager` and an event table. The signal-hunting loop (scan → measure → classify → decode) is the core product; everything else builds on it.
+
+**Why not reuse more of OmniSDR.** Its core is mostly Qt-free (only `network/websdr_client.py` and `core/i18n.py` import PySide6), but: it has one commit, no tests and no fixtures, so "verified" claims are re-proven in Phase 0; its KiwiSDR client is audio-only with no GPS timestamps; its mode classifier is a single-peak, audio-only heuristic and is replaced; its SpyServer client never reads data.
+
+**Total estimate:** ~19–24 working days. Phases 1–3 deliver the band-scanning tool.
+
+---
+
+## Phase 0 — Prove the reused code (½–1 day)
+
+- New package `listening_post` (pyproject, src layout, venv). Vendor: `core/{ring_buffer,models,bands,config}`, `dsp/{engine,filters,demodulators,decoders,ftx_decoder,ftx_tables,digital_decoder,olivia_decoder,amtor_decoder,pactor_decoder}`, `network/{base_client,simulator_client,kiwisdr_client,rtl_tcp_client}`. Keep `core/i18n` (its Qt import is lazy and never triggered); default language English.
+- Record fixtures with manifest: FT8 15 s slot (KiwiSDR, off-air), broadcast FM I/Q (local dongle), CW sample.
+- Tests: import smoke test for every vendored module without PySide6; DSP engine headless against the simulator; FT8 decoder pinned to the recorded fixture's decodes; decoder registry smoke.
+- **Exit:** `pytest` green offline. If the FT8 decoder does not reproduce, that is known before building on it.
+
+**Status: done 2026-11-25.** 31 tests green offline (~6 s). Findings that change later phases:
+- **FT8 native decoder:** 115/206 WSJT-X reference decodes (55.8 %) on the ft8_lib set, **0 false decodes**, 100 % at ≥ +15 dB. Misses occur even at 0..+4 dB (11/21), so the gap is mostly missing multi-pass decode-and-subtract and candidate limits, not only sensitivity. → Phase 1 task: add subtraction passes; target ≥ 80 % recall.
+- **Stream decoders (synthetic, CER):** PSK31 clean to −9 dB; RTTY to −3 dB; **CW fails below −3 dB** (envelope/threshold tracking). → Phase 3 task: rewrite CW detector (matched filter + timing estimation), target −10 dB.
+- **Local RF environment overloads the dongle:** in the FM band ≥ 8.7 dB tuner gain clips 43–53 % of ADC samples; `rtl_sdr -g 0` is auto-gain, not 0 dB. → Phase 1 task: `scan_band` measures clip ratio per hop and backs off gain automatically; detections from clipped hops are flagged `overload` (intermod risk). Consider an FM-band notch filter for VHF/UHF work.
+- OmniSDR modules import cleanly without Qt (lazy Qt import in `i18n` is never triggered).
+- Off-air CW and a KiwiSDR-recorded FT8 slot move to Phase 1 with the KiwiSDR client.
+
+## Phase 1 — Core, one station at a time (3–4 days)
+
+- `StationManager` with handles from day one; event table (SQLite) from day one.
+- Sources: `sim`, `file`, `rtl_tcp` (managed local rtl_tcp for the dongle), `kiwisdr` **with I/Q mode + GPS timestamp parsing** and the 0–30 MHz waterfall stream.
+- Decoder registry with `stability` flags.
+- `scan_band` detection: adaptive noise floor, signal grouping/tracking, spur map calibration, carrier tagging.
+- Tools (~10): `station_open/close/list/status`, `tune`, `set_dsp`, `scan_band`, `listen`, `decode` (ftx), `identify_frequency`, `log_search`, `job_status/cancel`.
+- Hermes companion skill v1 (tool cheatsheet + hypothesis playbook), written alongside.
+- **Exit:** dongle scan of 88–108 MHz lists stations with spurs rejected; FT8 decode from a live KiwiSDR; `pytest` green offline.
+
+## Phase 2 — Signal hunting + multi-station (4–5 days)
+
+- `analyze_signal` feature extractor (envelope, spectral shape, FSK tones, symbol rate, PSK order, OFDM, burst timing, chirp).
+- Voice/data split (syllabic envelope, pitch, spectral variability; Silero VAD when available).
+- Signature database (YAML, ~60–100 modes) + scoring with band-plan prior; `classify_signal` top-3 with evidence; confirmed-decode feedback.
+- `suggest_decoders`, `decode(auto)` with structural validation → `confirmed`; `survey` composite job.
+- Multi-station (etiquette limits enforced), `correlate_signals` (decode-content first), `compare_stations`.
+- Directory with GPS/TDoA flags + rate-limited pings; OpenWebRX source; offline prefix + HamDB/Callook lookups.
+- **Exit:** acceptance demos 2 and 3 (SPEC §12) pass; dongle + KiwiSDR FT8 slot correlated.
+
+## Phase 3 — Decoder breadth + quality gate (4–5 days)
+
+- Python 3.12 runtime pin (STT dependencies).
+- Subprocess adapters: dsd-fme, multimon-ng, rtl_433 (fed I/Q), direwolf, readsb, AIS-catcher, acarsdec, dumpvdl2. Each reports install state and hint.
+- Labelled corpus: simulator scenes per modulation family × SNR × offset; fldigi / encoder-generated modes; off-air recordings labelled by confirmed decode. Classifier confusion matrix + decoder CER in CI with regression tolerance.
+- Experimental decoders against fixtures: Olivia (fldigi + noise), AMTOR via NAVTEX 518 kHz (real off-air, plus NAVTEX message parser), PACTOR I (sigidwiki recordings), JS8, WSPR. `decoder_status` report; promotion rule to `stable`.
+- STT (faster-whisper + Silero VAD) in `listen`; DX cluster + PSKReporter read.
+- **Exit:** acceptance criterion 4 enforced in CI; each experimental decoder has a measured CER.
+
+## Phase 3.5 — GPS-timed TDoA (3–4 days)
+
+- `tdoa_plan` (GPS-locked, TDoA-enabled KiwiSDRs, geometry + slot availability), `tdoa_capture` (common GPS-second start, stale-fix rejection, ≤30 s, synchronized disconnect, cooldown).
+- Solver ported from hcab14/TDoA to NumPy/SciPy: GPS-aligned pairwise cross-correlation, likelihood heatmap with HF path correction; PNG + GeoJSON + uncertainty.
+- Recorded multi-Kiwi capture fixture for offline solver tests.
+- **Exit:** a known transmitter (time-signal or broadcast with published site) lands inside the 50 % region.
+
+## Phase 4 — Deferred items (4–5 days)
+
+| Step | Item | Notes | Exit |
+|---|---|---|---|
+| 4a | QRZ XML lookup | only with `QRZ_USER`/`QRZ_KEY`; SQLite cache with TTL; merged lookup chain | merged record names its source |
+| 4b | WebSDR source | reuse headless `websdr_audio.py`; headless tuning replaces Qt WebEngine; audio-only capability | FT8 from a WebSDR correlates with a KiwiSDR decode |
+| 4c | SpyServer source | from protocol (hello → device info/sync → settings → I/Q); replay fixture | public SpyServer works with `scan_band`/`decode` unchanged |
+| 4d | Satellites | Celestrak TLE cache, skyfield passes, `capture_schedule` with Doppler retune | ISS APRS pass auto-captured and decoded |
+| 4e | Translation | pluggable; local first; cloud opt-in | transcript + translation logged against event |
+| 4f | DX spot posting | off by default; draft → confirm; needs supporting confirmed decode; rate-limited; read-back | one real spot posted and read back |
+
+## Testing tiers
+
+- **Tier 0 (CI):** simulator + fixtures; no hardware, no network.
+- **Tier 1:** local dongle via rtl_tcp — scan/survey/listen/log.
+- **Tier 2:** live public receivers — FT8/NAVTEX/TDoA; recordings captured here become Tier 0 fixtures.
+- External writes verified by read-back before success is claimed.
+
+## Naming
+
+Project name **Listening Post** (chosen 2026-11-26). Distribution `listening-post-mcp` (free on PyPI as of 2026-11-26), import package `listening_post`, MCP server name `listening-post`. The working folder is still `~/Vibe/sdr-mcp`.

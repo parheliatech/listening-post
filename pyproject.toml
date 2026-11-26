@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "listening-post-mcp"
+version = "0.0.1"
+description = "MCP server that lets an agent scan bands, classify signals and decode them"
+requires-python = ">=3.12"
+license = "MIT"
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "websockets>=12",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/listening_post"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "hardware: needs the local RTL-SDR dongle",
+    "network: needs internet access to public receivers",
+]
+addopts = "-m 'not hardware and not network'"
