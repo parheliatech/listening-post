@@ -97,7 +97,17 @@ CHANNELS: list[tuple[int, int, str, str | None, str]] = [
 FT8_DIALS = [1_840_000, 3_573_000, 5_357_000, 7_074_000, 10_136_000, 14_074_000, 18_100_000, 21_074_000,
              24_915_000, 28_074_000, 50_313_000, 144_174_000]
 FT4_DIALS = [3_575_000, 7_047_500, 10_140_000, 14_080_000, 18_104_000, 21_140_000, 24_919_000, 28_180_000, 50_318_000]
+WSPR_DIALS = [474_200, 1_836_600, 3_568_600, 5_287_200, 7_038_600, 10_138_700, 14_095_600, 18_104_600,
+              21_094_600, 24_924_600, 28_124_600, 50_293_000, 144_489_000]
 PSK31_DIALS = [3_580_000, 7_070_000, 10_142_000, 14_070_000, 18_100_000, 21_070_000, 28_120_000]
+
+
+def wspr_dial_for(freq_hz: float) -> int | None:
+    """Dial of the WSPR window containing `freq_hz` (signals 1400–1600 Hz above the dial)."""
+    for d in WSPR_DIALS:
+        if d + 1_350 <= freq_hz <= d + 1_650:
+            return d
+    return None
 
 
 def ft8_dial_for(freq_hz: float) -> int | None:
@@ -119,6 +129,9 @@ def identify(freq_hz: float) -> dict:
     dial = ft8_dial_for(f)
     if dial:
         out["ft8"] = {"dial_hz": dial, "audio_hz": int(round(f - dial)), "decoder": "ft8"}
+    wd = wspr_dial_for(f)
+    if wd:
+        out["wspr"] = {"dial_hz": wd, "audio_hz": int(round(f - wd)), "decoder": "wspr"}
     for d in FT4_DIALS:
         if d <= f <= d + 3_200:
             out["ft4"] = {"dial_hz": d, "audio_hz": int(round(f - d)), "note": "FT4 decoder not yet available"}
@@ -139,6 +152,8 @@ def decoder_hints(freq_hz: float, bandwidth_hz: float | None = None, specific_on
     hints: list[str] = []
     if ft8_dial_for(freq_hz):
         hints.append("ft8")
+    if wspr_dial_for(freq_hz):
+        hints.append("wspr")
     for c, tol, _n, dec, _note in CHANNELS:
         if dec and abs(freq_hz - c) <= tol and dec not in hints:
             hints.append(dec)

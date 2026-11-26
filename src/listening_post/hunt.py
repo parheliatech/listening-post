@@ -165,6 +165,8 @@ def suggest(t: Target, classification: dict | None) -> list[dict]:
 def dial_for(d: registry.Decoder, f: float) -> float:
     if d.name == "ft8":
         return bandplan.ft8_dial_for(f) or (f - d.dial_offset_hz)
+    if d.name == "wspr":
+        return bandplan.wspr_dial_for(f) or next((w for w in bandplan.WSPR_DIALS if abs(f - w) < 500), f - d.dial_offset_hz)
     return f - d.dial_offset_hz
 
 

@@ -1,0 +1,11 @@
+{
+ "receiver": "http://sdr.rogerh.co.nz:8073",
+ "dial_hz": 14095600,
+ "slot_start_utc": 1795728960.0,
+ "capture_lead_s": 0.5,
+ "decodes": [
+  "W3DVX FN11 23",
+  "VK4ATV QH03 23"
+ ],
+ "decoder": "listening_post wspr (first decode)"
+}

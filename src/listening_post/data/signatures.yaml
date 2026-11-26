@@ -67,7 +67,8 @@
 - {name: JS8, class: data, bw: [40, 3200], envelope: [constant, on_off], tones: [1, 8], spacing: [5.5, 7], rate: [6.25],
    bands_mhz: [[3.578, 3.581], [7.078, 7.081], [14.078, 14.081]]}
 - {name: WSPR, class: data, bw: [3, 12], envelope: [constant], tones: [1, 4], spacing: [1.2, 1.7], burst_s: [100, 115], period_s: [115, 125],
-   bands_mhz: [[0.4742, 0.4744], [1.8366, 1.8368], [3.5686, 3.5688], [7.0386, 7.0388], [10.1387, 10.1389], [14.0956, 14.0958], [21.0946, 21.0948], [28.1246, 28.1248]]}
+   bands_mhz: [[0.4756, 0.4759], [1.8380, 1.8383], [3.5700, 3.5703], [7.0400, 7.0403], [10.1401, 10.1404], [14.0970, 14.0973], [21.0960, 21.0963], [28.1260, 28.1263]],
+   decoders: [wspr]}
 - {name: Olivia 8/250, class: data, bw: [200, 320], envelope: [constant], tones: [3, 8], spacing: [28, 34], rate: [31.25], decoders: [olivia]}
 - {name: Olivia 16/500, class: data, bw: [420, 600], envelope: [constant], tones: [3, 16], spacing: [28, 34], rate: [31.25], decoders: [olivia]}
 - {name: Olivia 32/1000, class: data, bw: [900, 1150], envelope: [constant], tones: [3, 32], spacing: [28, 34], rate: [31.25], decoders: [olivia]}

@@ -239,6 +239,20 @@ def _run_afsk1200(audio: np.ndarray, ctx: dict) -> DecodeResult:
                         confidence=1.0 if msgs else 0.0)
 
 
+def _run_wspr(audio: np.ndarray, ctx: dict) -> DecodeResult:
+    from listening_post.decoders import wspr
+    # audio window starts `lead_s` before the even minute; transmissions start 1 s after it
+    decs = wspr.decode(audio)
+    dial = ctx.get("dial_hz", 0)
+    for d in decs:
+        d["rf_hz"] = int(round(dial + d["audio_hz"])) if dial else None
+        d["dt_s"] = round(d["dt_s"] - ctx.get("lead_s", 0.0), 2)
+    return DecodeResult("wspr", decs, "\n".join(d["message"] for d in decs), bool(decs),
+                        f"{len(decs)} message(s): sequential decode to a zero tail, re-encoded symbols agree, "
+                        "call/locator/power well formed" if decs else "no valid transmissions",
+                        confidence=1.0 if decs else 0.0)
+
+
 def _ext_result(name: str, msgs: list[dict], what: str) -> DecodeResult:
     checked = [m for m in msgs if m.get("checked")]
     text = "\n".join(m.get("frame") or m.get("text") or m.get("header") or m.get("raw") or json.dumps(m)[:200]
@@ -280,6 +294,10 @@ def _build() -> dict[str, Decoder]:
         Decoder("ft8", ["FT8"], "usb", 1500, "stable", "native", slot_s=15.0, min_duration_s=15.5,
                 default_duration_s=15.5, run=_run_ft8,
                 notes="multi-pass with subtraction; 147/206 WSJT-X reference decodes on the ft8_lib set"),
+        Decoder("wspr", ["WSPR"], "usb", 1500, "stable", "native", slot_s=120.0, min_duration_s=116,
+                default_duration_s=116, run=_run_wspr,
+                notes="type-1 messages; synthetic two-signal decodes to −28 dB; validated off-air (ZL1ROT, 20 m: "
+                      "W3DVX FN11 matched its licence grid FN11lg); 0/30 random inputs produced a message"),
         Decoder("cw", ["CW"], "cw", 0, "stable", "native", min_duration_s=4, default_duration_s=20, bandwidth_hz=500,
                 run=_run_cw, notes="offline matched-filter decoder, 5–50 WPM search",
                 cer={"0": 0.0, "-6": 0.0, "-9": 0.0, "-12": 0.17}, cer_reference="synthetic Morse, 12/20/30 WPM"),
