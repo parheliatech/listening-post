@@ -87,7 +87,62 @@ def test_bad_ranges():
 def test_merge_fragments():
     occ = np.zeros(100, dtype=bool)
     occ[10:30] = True   # wide signal
-    occ[34:37] = True   # excursion 4 bins away → merged
+    occ[32:36] = True   # similar fragment 2 bins away → merged
     occ[60:62] = True   # narrow signals 10 bins apart → separate
     occ[72:74] = True
-    assert merge_fragments(occ) == [(10, 36), (60, 61), (72, 73)]
+    assert merge_fragments(occ) == [(10, 35), (60, 61), (72, 73)]
+    # weak 4-bin satellite 6 bins from a 20-bin parent merges; an equally strong one does not
+    occ = np.zeros(100, dtype=bool)
+    occ[10:30] = True
+    occ[36:40] = True
+    s = np.zeros(100)
+    s[10:30], s[36:40] = 40, 25
+    assert merge_fragments(occ, s) == [(10, 39)]
+    s[36:40] = 38
+    assert merge_fragments(occ, s) == [(10, 29), (36, 39)]
+    # a moderately wide weak station 117 kHz from a 417 kHz HD envelope stays separate (live 92.9/93.3)
+    occ = np.zeros(300, dtype=bool)
+    occ[0:89] = occ[114:148] = True
+    s = np.zeros(300)
+    s[0:89], s[114:148] = 47, 22
+    assert len(merge_fragments(occ, s)) == 2
+    # chains do not snowball: 60-bin parent, then equal 60-bin neighbours 20 bins apart stay apart
+    occ = np.zeros(300, dtype=bool)
+    occ[0:60] = occ[80:140] = occ[160:220] = True
+    assert len(merge_fragments(occ)) == 3
+
+
+def test_recorded_fm_band_replay():
+    """Per-hop spectra from the local R820T dongle (88–108 MHz, 2026-11-26, clip-driven gain back-off
+    active). US FM channels sit on odd tenths of a MHz; every detection should land on one."""
+    from pathlib import Path
+
+    from listening_post.scan import replay_hops
+
+    z = np.load(Path(__file__).parent / "fixtures" / "rtl" / "fm_band_hops_20261126.npz")
+    r = replay_hops(ScanParams(88_000_000, 108_000_000), z["centers"], z["mean"], z["maxh"], float(z["fs"]),
+                    overload=z["overload"], gains=z["gains"])
+    assert len(r.detections) >= 30
+    def grid_err(f):
+        e = (f - 100_000) % 200_000
+        return min(e, 200_000 - e)
+    off_grid = [d.freq_hz for d in r.detections if grid_err(d.freq_hz) > 25_000]
+    assert len(off_grid) <= 2, off_grid  # merged neighbours (e.g. 100.7 + 100.9) may land between
+    assert max(d.bw99_hz for d in r.detections) < 500_000  # no band-wide blobs
+
+
+def test_recorded_fm_hd_neighbours_stay_separate():
+    """Second dongle recording: 92.9 and 93.7 carry HD-Radio sidebands (~400 kHz envelopes) with a
+    weak analog 93.3 between them. They once chained into one 1.1 MHz detection."""
+    from pathlib import Path
+
+    from listening_post.scan import replay_hops
+
+    z = np.load(Path(__file__).parent / "fixtures" / "rtl" / "fm_band_hops_20261126b.npz")
+    r = replay_hops(ScanParams(88_000_000, 108_000_000), z["centers"], z["mean"], z["maxh"], float(z["fs"]),
+                    overload=z["overload"], gains=z["gains"])
+    for f in (92.9e6, 93.3e6, 93.7e6):
+        hits = _near(r.detections, f, 30e3)
+        assert len(hits) == 1, (f, [d.to_dict() for d in _near(r.detections, f, 300e3)])
+    assert _near(r.detections, 92.9e6, 30e3)[0].bw99_hz > 250e3  # HD sidebands joined to their carrier
+    assert max(d.bw99_hz for d in r.detections) < 500_000

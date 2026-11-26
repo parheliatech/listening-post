@@ -160,72 +160,115 @@ def scan_iq(src: Source, p: ScanParams, job=None, spurs: list[float] | None = No
                 break
             c += step
     n = int(max(p.dwell_s * fs, nfft * 8))
-    grid = np.arange(p.start_hz, p.stop_hz, rbw)
-    nb = len(grid)
-    mean_db = np.full(nb, np.nan)
-    max_db = np.full(nb, np.nan)
-    level = np.full(nb, np.nan)
-    best_dist = np.full(nb, -1.0)
-    overload_bins = np.zeros(nb, dtype=bool)
-    hop_of_bin = np.full(nb, -1, dtype=np.int32)
+    grid = _Grid(p.start_hz, rbw, len(np.arange(p.start_hz, p.stop_hz, rbw)))
     dc_guard = 3 * rbw if src.caps.has_dc_spike else 0.0
     start_gain = src.gain_db  # every hop starts here; restored after the scan
     try:
-        frames_by_hop, hops = _run_hops(src, centers, n, nfft, rbw, fs, usable, dc_guard, p, job, start_gain,
-                                        grid, mean_db, max_db, level, best_dist, overload_bins, hop_of_bin)
+        hops = _run_hops(src, centers, n, nfft, rbw, fs, usable, dc_guard, p, job, start_gain, grid)
     finally:
         if src.caps.gain_steps_db and src.gain_db != start_gain:
             src.set_gain(start_gain)
-    for a in (mean_db, max_db):
-        a[np.isnan(a)] = 0.0
-    level[np.isnan(level)] = np.nanmin(level) if np.isfinite(level).any() else -120
-    dets = detect(grid, mean_db, max_db, level, rbw, p.snr_min_db,
-                  frame_lookup=lambda i0, i1: _frames_for(frames_by_hop, hop_of_bin, grid, i0, i1),
-                  frame_dt=(nfft // 2) / fs, overload_bins=overload_bins,
-                  spurs=(spurs or []) + _spur_candidates(src, p), spur_tol=2 * rbw)
-    wf = frames_by_hop[0][0] if len(frames_by_hop) == 1 else None
+    return _finish(grid, hops, p, (nfft // 2) / fs, (spurs or []) + _spur_candidates(src, p), t0)
+
+
+def _finish(grid: "_Grid", hops: list[dict], p: ScanParams, frame_dt: float, spurs: list[float], t0: float) -> ScanResult:
+    grid.finish()
+    dets = detect(grid.freqs, grid.mean_db, grid.max_db, grid.level, grid.rbw, p.snr_min_db,
+                  frame_lookup=lambda i0, i1: _frames_for(grid.frames_by_hop, grid.hop_of_bin, grid.freqs, i0, i1),
+                  frame_dt=frame_dt, overload_bins=grid.overload, spurs=spurs, spur_tol=2 * grid.rbw)
+    wf = grid.frames_by_hop[0][0] if len(grid.frames_by_hop) == 1 else None
     floors = [h["floor_dbfs"] for h in hops if h.get("floor_dbfs") is not None]
-    return ScanResult(p, rbw, grid, mean_db, max_db, wf, dets, hops,
+    return ScanResult(p, grid.rbw, grid.freqs, grid.mean_db, grid.max_db, wf, dets, hops,
                       float(np.median(floors)) if floors else None, time.time() - t0)
 
 
-def _run_hops(src, centers, n, nfft, rbw, fs, usable, dc_guard, p, job, start_gain,
-              grid, mean_db, max_db, level, best_dist, overload_bins, hop_of_bin):
-    nb = len(grid)
-    frames_by_hop: list = []
+def replay_hops(p: ScanParams, centers, mean_lin, max_lin, fs: float, *, usable_fraction: float = 0.8,
+                has_dc_spike: bool = True, overload=None, gains=None) -> ScanResult:
+    """Run detection on recorded per-hop mean / max-hold spectra (offline regression fixtures)."""
+    t0 = time.time()
+    nfft = mean_lin.shape[1]
+    rbw = fs / nfft
+    grid = _Grid(p.start_hz, rbw, len(np.arange(p.start_hz, p.stop_hz, rbw)))
+    hops = []
+    for hi, ctr in enumerate(centers):
+        ov = bool(overload[hi]) if overload is not None else False
+        fl = grid.add_hop(hi, float(ctr), mean_lin[hi], max_lin[hi], None, fs * usable_fraction,
+                          3 * rbw if has_dc_spike else 0.0, ov)
+        hops.append({"center_hz": int(ctr), "floor_dbfs": fl, "overload": ov,
+                     "gain_db": float(gains[hi]) if gains is not None else None})
+    spurs = []
+    if has_dc_spike:
+        k0 = max(1, int(p.start_hz // SPUR_BASE_HZ))
+        spurs = [k * SPUR_BASE_HZ for k in range(k0, int(p.stop_hz // SPUR_BASE_HZ) + 2)]
+    return _finish(grid, hops, p, 0.0, spurs, t0)
+
+
+class _Grid:
+    """Global frequency grid that hop spectra are stitched into; each bin keeps the hop that saw it
+    closest to that hop's centre (least roll-off)."""
+
+    def __init__(self, start_hz: float, rbw: float, nb: int):
+        self.start, self.rbw = start_hz, rbw
+        self.freqs = start_hz + np.arange(nb) * rbw
+        self.mean_db = np.full(nb, np.nan)
+        self.max_db = np.full(nb, np.nan)
+        self.level = np.full(nb, np.nan)
+        self.best_dist = np.full(nb, -1.0)
+        self.overload = np.zeros(nb, dtype=bool)
+        self.hop_of_bin = np.full(nb, -1, dtype=np.int32)
+        self.frames_by_hop: list = []
+
+    def add_hop(self, hi: int, ctr: float, mean_lin: np.ndarray, max_lin: np.ndarray, frames_db: np.ndarray | None,
+                usable: float, dc_guard: float, overload: bool) -> float | None:
+        """Floor-normalise one hop's spectra and merge them in. Returns the hop's median floor (dBFS)."""
+        nfft = len(mean_lin)
+        m_db = 10 * np.log10(mean_lin + 1e-20)
+        mx_db = 10 * np.log10(max_lin + 1e-20)
+        # Floor window: half the hop. Narrower windows ride up inside wide signals (broadcast FM is
+        # ~200 kHz) and inside dense clusters; the floor across one hop is close to flat anyway.
+        win = max(15, nfft // 2)
+        fl_m = rolling_floor(m_db, win)
+        fl_x = rolling_floor(mx_db, win)
+        f_hop = ctr + (np.arange(nfft) - nfft // 2) * self.rbw
+        dist = np.abs(f_hop - ctr)
+        ok = dist <= usable / 2
+        if dc_guard:
+            ok &= dist > dc_guard
+        floor = round(float(np.median(fl_m[ok])), 1) if ok.any() else None
+        nb = len(self.freqs)
+        gi = np.round((f_hop - self.start) / self.rbw).astype(np.int64)
+        ok &= (gi >= 0) & (gi < nb)
+        sel = np.where(ok)[0]
+        better = dist[sel] < np.where(self.best_dist[gi[sel]] < 0, np.inf, self.best_dist[gi[sel]])
+        s_ = sel[better]
+        g = gi[s_]
+        self.mean_db[g] = m_db[s_] - fl_m[s_]
+        self.max_db[g] = mx_db[s_] - fl_x[s_]
+        self.level[g] = m_db[s_]
+        self.best_dist[g] = dist[s_]
+        self.overload[g] = overload
+        self.hop_of_bin[g] = hi
+        self.frames_by_hop.append(((frames_db - fl_m[None, :]) if frames_db is not None else None, f_hop))
+        return floor
+
+    def finish(self) -> None:
+        for a in (self.mean_db, self.max_db):
+            a[np.isnan(a)] = 0.0
+        lv = self.level
+        lv[np.isnan(lv)] = np.nanmin(lv) if np.isfinite(lv).any() else -120
+
+
+def _run_hops(src, centers, n, nfft, rbw, fs, usable, dc_guard, p, job, start_gain, grid: _Grid):
     hops: list[dict] = []
     for hi, ctr in enumerate(centers):
         if job is not None:
             job.report(hi / len(centers), f"hop {hi + 1}/{len(centers)} at {ctr / 1e6:.3f} MHz")
         x, info = _capture_hop(src, ctr, n, p, job, start_gain)
         fr = _frames_psd(x, nfft)
-        fr_db = 10 * np.log10(fr + 1e-20)
-        m_db = 10 * np.log10(fr.mean(axis=0) + 1e-20)
-        mx_db = fr_db.max(axis=0)
-        win = max(15, int(150_000 / rbw)) if fs > 200_000 else max(15, nfft // 8)
-        fl_m = rolling_floor(m_db, win)
-        fl_x = rolling_floor(mx_db, win)
-        f_hop = ctr + (np.arange(nfft) - nfft // 2) * rbw
-        dist = np.abs(f_hop - ctr)
-        ok = dist <= usable / 2
-        if dc_guard:
-            ok &= dist > dc_guard
-        info["floor_dbfs"] = round(float(np.median(fl_m[ok])), 1) if ok.any() else None
+        info["floor_dbfs"] = grid.add_hop(hi, ctr, fr.mean(axis=0), fr.max(axis=0), 10 * np.log10(fr + 1e-20),
+                                          usable, dc_guard, info["overload"])
         hops.append(info)
-        gi = np.round((f_hop - p.start_hz) / rbw).astype(np.int64)
-        ok &= (gi >= 0) & (gi < nb)
-        sel = np.where(ok)[0]
-        better = dist[sel] < np.where(best_dist[gi[sel]] < 0, np.inf, best_dist[gi[sel]])
-        s = sel[better]
-        g = gi[s]
-        mean_db[g] = m_db[s] - fl_m[s]
-        max_db[g] = mx_db[s] - fl_x[s]
-        level[g] = m_db[s]
-        best_dist[g] = dist[s]
-        overload_bins[g] = info["overload"]
-        hop_of_bin[g] = hi
-        frames_by_hop.append((fr_db - fl_m[None, :], f_hop))
-    return frames_by_hop, hops
+    return hops
 
 
 def _spur_candidates(src: Source, p: ScanParams) -> list[float]:
@@ -242,6 +285,8 @@ def _frames_for(frames_by_hop, hop_of_bin, grid, i0, i1):
         return None
     h = int(np.bincount(hops[hops >= 0]).argmax())
     fr, f_hop = frames_by_hop[h]
+    if fr is None:  # replayed spectra carry no frames
+        return None
     rbw = grid[1] - grid[0] if len(grid) > 1 else 1.0
     j0 = int(round((grid[i0] - f_hop[0]) / rbw))
     j1 = int(round((grid[i1] - f_hop[0]) / rbw))
@@ -251,22 +296,41 @@ def _frames_for(frames_by_hop, hop_of_bin, grid, i0, i1):
     return fr[:, j0:j1 + 1]
 
 
-def merge_fragments(occ: np.ndarray, rel_gap: float = 0.5, min_gap_bins: int = 2) -> list[tuple[int, int]]:
-    """Occupied runs as (first, last) bin ranges, joining runs separated by a gap no wider than
-    `rel_gap` × the wider neighbour. FM deviation excursions and OOK pulse sidebands otherwise show
-    up as separate detections next to their parent signal; distinct narrow signals (CW a few
-    hundred Hz apart) stay separate because their gap is many times their width."""
-    lab, n = ndimage.label(occ)
+def merge_fragments(occ: np.ndarray, strength: np.ndarray | None = None, rel_gap: float = 0.3,
+                    sat_width: float = 1 / 3, sat_gap: float = 1.5, sat_db: float = 10.0,
+                    min_gap_bins: int = 2) -> list[tuple[int, int]]:
+    """Occupied runs as (first, last) bin ranges, with fragments of one signal joined.
+
+    Comparable runs merge when the gap is at most `rel_gap` × the narrower one, so a weak station
+    beside a wide HD-Radio envelope stays separate. A *satellite* — under `sat_width` × its
+    neighbour's width (the merged span so far, on the left), `sat_db` weaker at its peak, and
+    within `sat_gap` × its own width (or half the neighbour's) of the neighbour — is joined to it: FM deviation excursions, OOK pulse sidebands, HD-Radio digital
+    sidebands. Allowances use the original runs, so a merged span cannot grow its own allowance."""
+    lab, _n = ndimage.label(occ)
     runs = [(int(sl[0].start), int(sl[0].stop) - 1) for sl in ndimage.find_objects(lab)]
+    if strength is None:
+        strength = np.zeros(len(occ))
+    peak = [float(np.max(strength[a:b + 1])) for a, b in runs]
+    width = [b - a + 1 for a, b in runs]
+
+    def satellite(s: int, parent: int, parent_w: int, gap: int) -> bool:
+        return (width[s] <= sat_width * parent_w and peak[s] <= peak[parent] - sat_db
+                and gap <= max(3, sat_gap * width[s], 0.5 * width[parent]))
+
     merged: list[tuple[int, int]] = []
-    for a, b in runs:
-        if merged:
-            pa, pb = merged[-1]
-            gap = a - pb - 1
-            if gap <= max(min_gap_bins, rel_gap * max(pb - pa + 1, b - a + 1)):
-                merged[-1] = (pa, b)
+    prev = None  # index of the original run that anchors the current merged span
+    for k, (a, b) in enumerate(runs):
+        if merged and prev is not None:
+            gap = a - merged[-1][1] - 1
+            if (gap <= max(min_gap_bins, rel_gap * min(width[prev], width[k]))
+                    or satellite(k, prev, merged[-1][1] - merged[-1][0] + 1, gap)
+                    or satellite(prev, k, width[k], gap)):
+                merged[-1] = (merged[-1][0], b)
+                if width[k] >= width[prev]:  # the wider run anchors later comparisons
+                    prev = k
                 continue
         merged.append((a, b))
+        prev = k
     return merged
 
 
@@ -279,7 +343,8 @@ def detect(freqs: np.ndarray, mean_db: np.ndarray, max_db: np.ndarray, level_db:
     occ = ndimage.binary_opening(occ, structure=np.ones(2)) | (mean_db > snr_min + 6)  # drop lone noise bins
     out: list[Detection] = []
     spurs = spurs or []
-    for i0, i1 in merge_fragments(occ):
+    strength = np.maximum(mean_db, max_db - 6)
+    for i0, i1 in merge_fragments(occ, strength):
         m = mean_db[i0:i1 + 1]
         x = max_db[i0:i1 + 1]
         ip = int(np.argmax(np.maximum(m, x - 6)))
