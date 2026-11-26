@@ -486,9 +486,11 @@ def symbol_rate_features(y: np.ndarray, rate: float, bw: float, fi: np.ndarray |
                     snap_d, ok_d = snap_rate(base / k)
                     if not ok_d or snap_d in votes:
                         continue
+                    # a line counts when it sits within 2 % of an exact low multiple (relative to the line,
+                    # not scaled by the multiple: that let high multiples of any small rate "fit")
                     votes[snap_d] = sum(1 for x in lines
                                         if 1 <= round(x / snap_d) <= 8
-                                        and abs(x / snap_d - round(x / snap_d)) < 0.04 * round(x / snap_d))
+                                        and abs(x - round(x / snap_d) * snap_d) / x < 0.02)
             if votes:
                 best_d = max(votes, key=lambda d: (votes[d], d))
                 if votes[best_d] >= 2 and best_d != snapped:
