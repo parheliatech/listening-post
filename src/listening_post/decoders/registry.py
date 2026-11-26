@@ -8,6 +8,7 @@ what is missing instead of getting nothing.
 """
 from __future__ import annotations
 
+import json
 import re
 import shutil
 from dataclasses import asdict, dataclass, field
@@ -238,11 +239,35 @@ def _run_afsk1200(audio: np.ndarray, ctx: dict) -> DecodeResult:
                         confidence=1.0 if msgs else 0.0)
 
 
+def _ext_result(name: str, msgs: list[dict], what: str) -> DecodeResult:
+    checked = [m for m in msgs if m.get("checked")]
+    text = "\n".join(m.get("frame") or m.get("text") or m.get("header") or m.get("raw") or json.dumps(m)[:200]
+                      for m in msgs)
+    note = f"{len(checked)} {what} passed the tool's integrity check" if checked else (
+        f"{len(msgs)} unchecked output line(s)" if msgs else "no output")
+    return DecodeResult(name, msgs[:200], text[:4000], bool(checked), note, confidence=1.0 if checked else 0.0)
+
+
+def _run_multimon(audio: np.ndarray, ctx: dict) -> DecodeResult:
+    from listening_post.decoders import external
+    return _ext_result("multimon-ng", external.run_multimon(audio, AUDIO_RATE, ctx.get("modes")), "message(s)")
+
+
+def _run_direwolf(audio: np.ndarray, ctx: dict) -> DecodeResult:
+    from listening_post.decoders import external
+    return _ext_result("direwolf", external.run_direwolf(audio, AUDIO_RATE), "AX.25 frame(s)")
+
+
+def _run_rtl433(audio, ctx: dict) -> DecodeResult:
+    from listening_post.decoders import external
+    if ctx.get("iq") is None:
+        raise BadParam("rtl_433 needs I/Q (this source provides none)")
+    msgs = external.run_rtl433(ctx["iq"], ctx["iq_rate"], ctx["center_hz"])
+    return _ext_result("rtl_433", msgs, "device message(s)")
+
+
 _SUB = [
     ("dsd-fme", ["DMR", "P25", "NXDN", "D-STAR", "YSF"], "nfm", "dsd-fme", "build from github.com/lwvmobile/dsd-fme"),
-    ("multimon-ng", ["POCSAG", "FLEX", "EAS", "DTMF", "APRS"], "nfm", "multimon-ng", "apt install multimon-ng"),
-    ("rtl_433", ["ISM OOK/FSK devices"], "iq", "rtl_433", "apt install rtl-433"),
-    ("direwolf", ["APRS", "AX.25"], "nfm", "direwolf", "apt install direwolf"),
     ("readsb", ["ADS-B"], "iq", "readsb", "build from github.com/wiedehopf/readsb"),
     ("ais-catcher", ["AIS"], "iq", "AIS-catcher", "build from github.com/jvde-github/AIS-catcher"),
     ("acarsdec", ["ACARS"], "am", "acarsdec", "build from github.com/TLeconte/acarsdec"),
@@ -282,6 +307,18 @@ def _build() -> dict[str, Decoder]:
                 run=_run_text("pactor1", _mk_pactor, index=1),
                 notes="PACTOR I only (II–IV are proprietary and not attempted); frames CRC-16 checked",
                 cer={"-3": 0.0, "-6": 0.38, "-9": 1.0}, cer_reference="audio from the vendored encoder only"),
+    ]
+    regs += [
+        Decoder("multimon-ng", ["POCSAG", "FLEX", "EAS/SAME", "DTMF", "APRS"], "nfm", 0, "stable", "subprocess",
+                min_duration_s=5, default_duration_s=20, bandwidth_hz=12_500, run=_run_multimon, binary="multimon-ng",
+                install_hint="sudo apt install multimon-ng", notes="fed 22.05 kHz NFM audio; DTMF is never 'valid'"),
+        Decoder("direwolf", ["APRS", "AX.25 1200"], "nfm", 0, "stable", "subprocess", min_duration_s=5,
+                default_duration_s=20, bandwidth_hz=12_500, run=_run_direwolf, binary="direwolf",
+                install_hint="sudo apt install direwolf", notes="fed 22.05 kHz NFM audio"),
+        Decoder("rtl_433", ["ISM OOK/FSK devices"], "iq", 0, "stable", "subprocess", min_duration_s=10,
+                default_duration_s=40, bandwidth_hz=200_000, run=_run_rtl433, binary="rtl_433",
+                install_hint="sudo apt install rtl-433",
+                notes="fed 250 kS/s 8-bit I/Q from the station (no device hand-off); sensors often repeat every 30–60 s"),
     ]
     regs += [Decoder(n, m, d, 0, "stable", "subprocess", binary=b, install_hint=h,
                      notes="subprocess adapter arrives in Phase 3") for n, m, d, b, h in _SUB]

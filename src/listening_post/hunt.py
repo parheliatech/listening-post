@@ -184,11 +184,16 @@ def run_decoders(events: EventStore, t: Target, decoders: list[registry.Decoder]
                 lead = 0.5
                 src.wait_until(capture.next_slot(src, d.slot_s, lead))
             t0 = src.clock()
-            audio, ch = capture.capture_audio(src, dial_hz, d.demod, dur, bw_hz=d.bandwidth_hz)
+            if d.demod == "iq":  # the tool demodulates: hand it a channel of raw I/Q
+                ch = capture.capture_channel(src, dial_hz, d.bandwidth_hz or 200_000, dur, min_rate=250_000)
+                audio, iq_ctx = None, {"iq": ch.bb, "iq_rate": ch.rate, "center_hz": dial_hz}
+            else:
+                audio, ch = capture.capture_audio(src, dial_hz, d.demod, dur, bw_hz=d.bandwidth_hz)
+                iq_ctx = {}
             t.station.touch()
         if job is not None:
             job.report(min(0.99, (i + 0.8) / len(decoders)), f"decoding {d.name}")
-        att = _decode_and_record(events, t, d, audio, dial_hz, dur, t0, lead, src, ch)
+        att = _decode_and_record(events, t, d, audio, dial_hz, dur, t0, lead, src, ch, iq_ctx)
         attempts.append(att)
         if att["confirmed"]:
             confirmed = d.name
@@ -198,9 +203,9 @@ def run_decoders(events: EventStore, t: Target, decoders: list[registry.Decoder]
 
 
 def _decode_and_record(events: EventStore, t: Target, d: registry.Decoder, audio, dial_hz: float, dur: float,
-                       t0: float, lead: float, src, ch) -> dict:
-    """Run one decoder on demodulated audio, log the decode event, confirm the signal if valid."""
-    res = d.run(audio, {"dial_hz": dial_hz, "lead_s": lead})
+                       t0: float, lead: float, src, ch, extra: dict | None = None) -> dict:
+    """Run one decoder on demodulated audio (or I/Q in `extra`), log the event, confirm if valid."""
+    res = d.run(audio, {"dial_hz": dial_hz, "lead_s": lead, **(extra or {})})
     res.stability = d.stability
     ok = res.valid and d.stability == "stable"
     ev = events.add("decode", station=t.station.handle, task=t.station.task, t_start=t0 if src.realtime else None,
@@ -236,6 +241,9 @@ class Item:
 
 def make_item(t: Target, d: registry.Decoder, alternatives: list[str] | None = None) -> Item:
     dial = dial_for(d, t.freq_hz)
+    if d.demod == "iq":
+        half = (d.bandwidth_hz or 200_000) / 2
+        return Item(t, d, dial, dial - half, dial + half, 250_000, alternatives or [])
     lo, hi = capture.audio_span(d.demod, d.bandwidth_hz)
     # only the side the demodulator uses (USB: dial … dial + 3.1 kHz), plus a little filter room:
     # on a 12 kHz KiwiSDR window this decides what can share a capture
@@ -296,9 +304,14 @@ def run_group(events: EventStore, st: Station, group: list[Item], *, duration_s:
         shift = it.dial_hz - mid
         n = np.arange(len(ch.bb))
         bb = (ch.bb * np.exp(-2j * np.pi * shift * n / ch.rate)).astype(np.complex64)
-        audio = capture.channel_audio(capture.Channel(bb, ch.rate, int(it.dial_hz), ch.center_hz, ch.t_start,
-                                                      ch.clip_ratio, ch.gain_db), it.decoder.demod, it.decoder.bandwidth_hz)
-        att = _decode_and_record(events, it.target, it.decoder, audio, it.dial_hz, dur, ch.t_start, lead, src, ch)
+        if it.decoder.demod == "iq":
+            audio, extra = None, {"iq": bb, "iq_rate": ch.rate, "center_hz": it.dial_hz}
+        else:
+            audio = capture.channel_audio(capture.Channel(bb, ch.rate, int(it.dial_hz), ch.center_hz, ch.t_start,
+                                                          ch.clip_ratio, ch.gain_db), it.decoder.demod,
+                                          it.decoder.bandwidth_hz)
+            extra = {}
+        att = _decode_and_record(events, it.target, it.decoder, audio, it.dial_hz, dur, ch.t_start, lead, src, ch, extra)
         out.append({"target": it.target.handle, "station": st.handle, "freq_hz": int(it.target.freq_hz),
                     "confirmed": it.decoder.name if att["confirmed"] else None, "attempts": [att],
                     **({"alternatives_not_tried": it.alternatives} if it.alternatives and not att["confirmed"] else {})})
