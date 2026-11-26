@@ -188,31 +188,158 @@ def run_decoders(events: EventStore, t: Target, decoders: list[registry.Decoder]
             t.station.touch()
         if job is not None:
             job.report(min(0.99, (i + 0.8) / len(decoders)), f"decoding {d.name}")
-        res = d.run(audio, {"dial_hz": dial_hz, "lead_s": lead})
-        res.stability = d.stability
-        ok = res.valid and d.stability == "stable"
-        ev = events.add("decode", station=t.station.handle, task=t.station.task, t_start=t0 if src.realtime else None,
-                        f_center=t.freq_hz, bandwidth=t.bandwidth_hz, confirmed=ok,
-                        summary=f"{d.name}: {res.text[:120]}" if res.text else f"{d.name}: nothing",
-                        t_end=(t0 + dur) if src.realtime else None,
-                        payload={**res.to_dict(), "dial_hz": dial_hz, "duration_s": dur,
-                                 **({"slot_start": round(t0 + lead, 3), "slot_s": d.slot_s,
-                                     "slot_index": int(round((t0 + lead) / d.slot_s)),
-                                     "clock": "utc" if src.realtime else "virtual"} if d.slot_s else {}),
-                                 **({"clip_ratio": ch.clip_ratio} if ch else {})}, parent=t.parent)
-        attempts.append({"event": ev, "decoder": d.name, "valid": res.valid, "confirmed": ok,
-                         "validation": res.validation, "stability": d.stability, "dial_hz": dial_hz,
-                         "messages": res.messages[:40], "text": res.text[:2000],
-                         **({"truncated": len(res.messages)} if len(res.messages) > 40 else {})})
-        if ok:
+        att = _decode_and_record(events, t, d, audio, dial_hz, dur, t0, lead, src, ch)
+        attempts.append(att)
+        if att["confirmed"]:
             confirmed = d.name
-            mode = mode_for_decoder(d.name, t)
-            if t.sig is not None:
-                events.update(t.handle, confirmed=True, payload_merge={"confirmed_by": d.name, "decode_event": ev,
-                                                                       **({"best": mode[0], "class": mode[1]} if mode else {})})
             break
     return {"target": t.handle, "station": t.station.handle, "freq_hz": int(t.freq_hz), "confirmed": confirmed,
             "attempts": attempts}
+
+
+def _decode_and_record(events: EventStore, t: Target, d: registry.Decoder, audio, dial_hz: float, dur: float,
+                       t0: float, lead: float, src, ch) -> dict:
+    """Run one decoder on demodulated audio, log the decode event, confirm the signal if valid."""
+    res = d.run(audio, {"dial_hz": dial_hz, "lead_s": lead})
+    res.stability = d.stability
+    ok = res.valid and d.stability == "stable"
+    ev = events.add("decode", station=t.station.handle, task=t.station.task, t_start=t0 if src.realtime else None,
+                    f_center=t.freq_hz, bandwidth=t.bandwidth_hz, confirmed=ok,
+                    summary=f"{d.name}: {res.text[:120]}" if res.text else f"{d.name}: nothing",
+                    t_end=(t0 + dur) if src.realtime else None,
+                    payload={**res.to_dict(), "dial_hz": dial_hz, "duration_s": dur,
+                             **({"slot_start": round(t0 + lead, 3), "slot_s": d.slot_s,
+                                 "slot_index": int(round((t0 + lead) / d.slot_s)),
+                                 "clock": "utc" if src.realtime else "virtual"} if d.slot_s else {}),
+                             **({"clip_ratio": ch.clip_ratio} if ch else {})}, parent=t.parent)
+    if ok and t.sig is not None:
+        mode = mode_for_decoder(d.name, t)
+        events.update(t.handle, confirmed=True, payload_merge={"confirmed_by": d.name, "decode_event": ev,
+                                                               **({"best": mode[0], "class": mode[1]} if mode else {})})
+    return {"event": ev, "decoder": d.name, "valid": res.valid, "confirmed": ok, "validation": res.validation,
+            "stability": d.stability, "dial_hz": dial_hz, "messages": res.messages[:40], "text": res.text[:2000],
+            **({"truncated": len(res.messages)} if len(res.messages) > 40 else {})}
+
+
+# ----------------------------------------------------------------------------------- many signals, one capture
+
+@dataclass
+class Item:
+    target: Target
+    decoder: registry.Decoder
+    dial_hz: float
+    lo_hz: float  # RF range the channel needs
+    hi_hz: float
+    min_rate: float
+    alternatives: list[str]
+
+
+def make_item(t: Target, d: registry.Decoder, alternatives: list[str] | None = None) -> Item:
+    dial = dial_for(d, t.freq_hz)
+    lo, hi = capture.audio_span(d.demod, d.bandwidth_hz)
+    # only the side the demodulator uses (USB: dial … dial + 3.1 kHz), plus a little filter room:
+    # on a 12 kHz KiwiSDR window this decides what can share a capture
+    return Item(t, d, dial, dial + lo - 300, dial + hi + 300, 240_000 if d.demod == "wfm" else 24_000, alternatives or [])
+
+
+def plan_groups(st: Station, items: list[Item]) -> tuple[list[list[Item]], list[dict]]:
+    """Pack decode items into captures that one I/Q stream can serve: the group's RF extent must fit
+    the source's usable bandwidth with the DC spike outside every channel. Sources without I/Q (or a
+    single server-side demodulator) run one item per capture. Returns groups and per-item notes."""
+    src = st.source
+    notes = []
+    if not src.caps.provides_iq:
+        return [[it] for it in items], [{"note": f"{src.caps.kind} demodulates one channel at a time: "
+                                                  "signals are decoded one after another"}]
+    span = capture.usable_span(src)
+    groups: list[list[Item]] = []
+    for it in sorted(items, key=lambda i: i.lo_hz):
+        if it.hi_hz - it.lo_hz > span:
+            notes.append({"target": it.target.handle or int(it.target.freq_hz),
+                          "note": f"needs {it.hi_hz - it.lo_hz:.0f} Hz, more than this source's {span:.0f} Hz"})
+            continue
+        if not (src.caps.min_hz <= it.lo_hz and it.hi_hz <= src.caps.max_hz):
+            notes.append({"target": it.target.handle or int(it.target.freq_hz), "note": "outside this source's coverage"})
+            continue
+        for g in groups:
+            if capture.center_for_group(src, [(i.lo_hz, i.hi_hz) for i in g + [it]]) is not None:
+                g.append(it)
+                break
+        else:
+            groups.append([it])
+    return groups, notes
+
+
+def run_group(events: EventStore, st: Station, group: list[Item], *, duration_s: float | None = None, job=None) -> list[dict]:
+    """Decode every item of a group from one capture (or sequentially for audio-only sources)."""
+    src = st.source
+    if not src.caps.provides_iq:
+        return [run_decoders(events, it.target, [it.decoder], duration_s=duration_s) for it in group]
+    durs = [max(it.decoder.min_duration_s, duration_s or it.decoder.default_duration_s) for it in group]
+    slotted = [it.decoder.slot_s for it in group if it.decoder.slot_s]
+    dur = max(durs)
+    with st.lock:
+        center = capture.center_for_group(src, [(i.lo_hz, i.hi_hz) for i in group])
+        lead = 0.0
+        if slotted:
+            lead = 0.5
+            src.wait_until(capture.next_slot(src, max(slotted), lead))
+        chans = capture.capture_channels(src, [((i.lo_hz + i.hi_hz) / 2, i.hi_hz - i.lo_hz, i.min_rate) for i in group],
+                                         dur, center=center, job=job)
+        st.touch()
+    out = []
+    for k, (it, ch) in enumerate(zip(group, chans)):
+        if job is not None:
+            job.report(0.8 + 0.2 * k / len(group), f"decoding {it.decoder.name} at {fmt_freq(it.target.freq_hz)}")
+        # channel centred on the middle of the item's range; move the dial to 0 Hz before demodulating
+        mid = (it.lo_hz + it.hi_hz) / 2
+        shift = it.dial_hz - mid
+        n = np.arange(len(ch.bb))
+        bb = (ch.bb * np.exp(-2j * np.pi * shift * n / ch.rate)).astype(np.complex64)
+        audio = capture.channel_audio(capture.Channel(bb, ch.rate, int(it.dial_hz), ch.center_hz, ch.t_start,
+                                                      ch.clip_ratio, ch.gain_db), it.decoder.demod, it.decoder.bandwidth_hz)
+        att = _decode_and_record(events, it.target, it.decoder, audio, it.dial_hz, dur, ch.t_start, lead, src, ch)
+        out.append({"target": it.target.handle, "station": st.handle, "freq_hz": int(it.target.freq_hz),
+                    "confirmed": it.decoder.name if att["confirmed"] else None, "attempts": [att],
+                    **({"alternatives_not_tried": it.alternatives} if it.alternatives and not att["confirmed"] else {})})
+    return out
+
+
+def decode_many(events: EventStore, st: Station, targets: list[Target], *, decoder: str = "auto",
+                duration_s: float | None = None, job=None, plan_only: bool = False) -> dict:
+    items, skipped = [], []
+    for t in targets:
+        if decoder == "auto":
+            decs, _cls = auto_decoders(events, t)
+            if not decs:
+                skipped.append({"target": t.handle or int(t.freq_hz), "note": "no runnable decoder (see suggest_decoders)"})
+                continue
+            items.append(make_item(t, decs[0], [d.name for d in decs[1:]]))
+        else:
+            items.append(make_item(t, registry.get(decoder)))
+    groups, notes = plan_groups(st, items)
+
+    def describe(g: list[Item]) -> dict:
+        durs = [max(i.decoder.min_duration_s, duration_s or i.decoder.default_duration_s) for i in g]
+        return {"signals": [i.target.handle or int(i.target.freq_hz) for i in g],
+                "decoders": [i.decoder.name for i in g],
+                "rf_span_hz": int(max(i.hi_hz for i in g) - min(i.lo_hz for i in g)),
+                "capture_s": max(durs), "slot_aligned": any(i.decoder.slot_s for i in g)}
+
+    plan = [describe(g) for g in groups]
+    base = {"station": st.handle, "captures": len(groups), "plan": plan,
+            "usable_bandwidth_hz": int(capture.usable_span(st.source)) if st.source.caps.provides_iq else None,
+            **({"not_decoded": skipped + notes} if skipped or notes else {})}
+    if plan_only:
+        # one capture per group, back to back; slotted groups may also wait up to one slot first
+        base["estimated_s"] = round(sum(p["capture_s"] + (15 if p["slot_aligned"] else 0) for p in plan), 1)
+        return base
+    results = []
+    for gi, g in enumerate(groups):
+        if job is not None:
+            job.report(gi / max(1, len(groups)), f"capture {gi + 1}/{len(groups)}: {len(g)} signal(s)")
+        results += run_group(events, st, g, duration_s=duration_s)
+    return {**base, "results": results, "confirmed": [r["target"] or r["freq_hz"] for r in results if r["confirmed"]]}
 
 
 def mode_for_decoder(decoder: str, t: Target) -> tuple[str, str] | None:
@@ -299,28 +426,39 @@ def survey(events: EventStore, st: Station, scan_result: dict, *, budget_s: floa
     ranked = sorted([r for r in inventory if r.get("_cls") and (not r["_cls"]["unidentified"] or
                      bandplan.decoder_hints(r["freq_hz"], r["bw_hz"], specific_only=True))],
                     key=lambda r: (r["_cls"]["unidentified"], -r["_score"]))
-    tried = 0
+    # decode the most confident decode_top signals; signals that fit one capture are decoded together
+    items, by_handle = [], {}
     for r in ranked:
-        if tried >= decode_top or time.time() > t_end - 2:
+        if len(items) >= decode_top:
             break
-        tgt = resolve(events, _Stations1(st), r["signal"], st.handle, None)  # re-read: now carries its classification
-        decs = auto_decoders(events, tgt)[0][:2]
+        tgt = resolve(events, _Stations1(st), r["signal"], st.handle, None)  # re-read: carries its classification
+        decs = auto_decoders(events, tgt)[0]
         if not decs:
             r["decode"] = "no installed decoder for this mode"
             continue
+        items.append(make_item(tgt, decs[0], [d.name for d in decs[1:]]))
+        by_handle[r["signal"]] = r
+    groups, _notes = plan_groups(st, items)
+    captures = 0
+    for g in groups:
+        if time.time() > t_end - 2:
+            for it in g:
+                by_handle[it.target.handle]["decode"] = "time budget exhausted"
+            continue
         if job is not None:
-            job.report(0.85, f"decoding {fmt_freq(r['freq_hz'])} with {decs[0].name}")
-        res = run_decoders(events, tgt, decs, deadline=t_end - 2)
-        tried += 1
-        r["confirmed"] = res["confirmed"]
-        if res["confirmed"]:
-            mode = mode_for_decoder(res["confirmed"], r["_target"])
-            if mode:
-                r.update(identified=mode[0], **{"class": mode[1]}, identified_by="decode")
-        good = [a for a in res["attempts"] if a.get("text")]
-        if good:
-            r["decode_excerpt"] = good[0]["text"][:200]
-        r["decode_events"] = [a["event"] for a in res["attempts"] if a.get("event")]
+            job.report(0.85, f"decoding {len(g)} signal(s) from one capture")
+        captures += 1
+        for res in run_group(events, st, g):
+            r = by_handle[res["target"]]
+            r["confirmed"] = res["confirmed"]
+            if res["confirmed"]:
+                mode = mode_for_decoder(res["confirmed"], r["_target"])
+                if mode:
+                    r.update(identified=mode[0], **{"class": mode[1]}, identified_by="decode")
+            good = [a for a in res["attempts"] if a.get("text")]
+            if good:
+                r["decode_excerpt"] = good[0]["text"][:200]
+            r["decode_events"] = [a["event"] for a in res["attempts"] if a.get("event")]
     for r in inventory:
         for k in ("_score", "_target", "_cls"):
             r.pop(k, None)
@@ -328,6 +466,7 @@ def survey(events: EventStore, st: Station, scan_result: dict, *, budget_s: floa
     for r in inventory:
         counts[r.get("class", "?")] = counts.get(r.get("class", "?"), 0) + 1
     return {"scan": scan_result["scan"], "signals_found": scan_result["signal_count"], "analysed": len(inventory),
+            "decode_captures": captures, "decoded": len(items),
             "by_class": counts, "confirmed": [r["signal"] for r in inventory if r.get("confirmed")],
             "inventory": inventory, **({"not_analysed": skipped} if skipped else {}),
             **({"truncated": f"{scan_result['signal_count'] - len(sigs)} weaker signals beyond max_signals"}

@@ -311,6 +311,33 @@ def build_server(app: App | None = None) -> tuple[MCPServer, App]:
 
     @mcp.tool()
     @safe
+    def decode_many(station: str, targets: list[str] | None = None, freqs: list[str | float] | None = None,
+                    decoder: str = "auto", duration_s: float | None = None, plan_only: bool = False,
+                    wait_s: float | None = None) -> dict[str, Any]:
+        """Decode several signals on one station with as few captures as possible. Each signal needs an RF
+        span set by its decoder (FT8 ~3 kHz, APRS ~16 kHz); signals whose spans fit the station's usable
+        bandwidth together (2.4 MS/s dongle ≈ 1.9 MHz, DC spike kept out of every channel) share one I/Q
+        capture, each with its own channel. A group starts at the next slot if any member is slotted (FT8) and
+        lasts as long as its longest member needs. KiwiSDR I/Q is a 12 kHz window, so only close signals group;
+        OpenWebRX demodulates one channel at a time. `plan` shows the grouping; `not_decoded` says why.
+        plan_only=true returns the grouping and a time estimate without capturing (decoder=auto still
+        classifies unclassified signals to choose decoders)."""
+        st = S.get(station)
+        tl = [hunt.resolve(app.events, S, h, station, None) for h in (targets or [])]
+        tl += [hunt.resolve(app.events, S, None, station, parse_freq(f)) for f in (freqs or [])]
+        if not tl:
+            raise BadParam("give targets (sig-N) and/or freqs")
+        if decoder != "auto":
+            registry.get(decoder)
+
+        def work(job: Job) -> dict:
+            return hunt.decode_many(app.events, st, tl, decoder=decoder, duration_s=duration_s, job=job,
+                                    plan_only=plan_only)
+
+        return app.run_job("decode_many", {"station": station, "n": len(tl)}, work, wait_s)
+
+    @mcp.tool()
+    @safe
     def survey(station: str, start: str | float, stop: str | float, budget_s: float = 120, decode_top: int = 3,
                max_signals: int = 20, dwell_s: float = 0.5, snr_min_db: float = 6.0,
                wait_s: float | None = None) -> dict[str, Any]:

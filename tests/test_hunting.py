@@ -111,3 +111,42 @@ def test_compare_stations(app):
     assert per["st-1"]["signals"] >= per["st-2"]["signals"] and per["st-1"]["best_on_shared"] >= 1
     voice = next(s for s in res["signals"] if abs(s["freq_hz"] - 146.52e6) < 5e3)
     assert set(voice["heard_by"]) == {"st-1", "st-2"} and voice["best_station"] == "st-1"
+
+
+def test_decode_many_groups_signals_into_one_capture(app):
+    """2 m with a 2.4 MS/s source: APRS and a second AX.25 channel 600 kHz away share one capture;
+    a 70 cm signal needs its own."""
+    from listening_post.sources.sim import SimSignal
+    st = app.stations.open("sim", {})
+    st.source.scene = [
+        SimSignal(144_390_000, "nfm", -60, "aprs:W1AW-9>APRS:!4140.00N/07240.00W>one", deviation_hz=3000),
+        SimSignal(144_990_000, "nfm", -60, "aprs:K1ABC-7>APRS:>two", deviation_hz=3000),
+        SimSignal(433_920_000, "nfm", -60, "aprs:N0CALL>APRS:>three", deviation_hz=3000),
+    ]
+    (p,) = call(app, ("decode_many", {"station": st.handle, "freqs": ["144.39M", "144.99M", "433.92M"],
+                                      "decoder": "afsk1200", "plan_only": True}))
+    plan = ok(p)["result"]
+    assert plan["captures"] == 2 and plan["usable_bandwidth_hz"] == 1_920_000 and plan["estimated_s"] == 24
+    (r,) = call(app, ("decode_many", {"station": st.handle, "freqs": ["144.39M", "144.99M", "433.92M"],
+                                      "decoder": "afsk1200", "wait_s": 55}))
+    res = ok(r)
+    while res["state"] == "running":
+        (res,) = call(app, ("job_status", {"job": res["job"], "wait_s": 55}))
+        res = ok(res)
+    out = res["result"]
+    assert out["captures"] == 2, out["plan"]
+    two = next(p for p in out["plan"] if len(p["signals"]) == 2)
+    assert two["rf_span_hz"] < 700_000
+    texts = " ".join(a["text"] for x in out["results"] for a in x["attempts"])
+    assert "W1AW-9>APRS" in texts and "K1ABC-7>APRS" in texts and "N0CALL>APRS" in texts
+    assert len(out["confirmed"]) == 3
+
+
+def test_decode_many_kiwi_window_is_narrow(app):
+    """A 12 kHz I/Q window (KiwiSDR-like) only groups signals a few kHz apart."""
+    st = app.stations.open("sim", {"sample_rate": 12_000})
+    st.source.caps.has_dc_spike = False
+    (p,) = call(app, ("decode_many", {"station": st.handle, "freqs": ["7.074M", "7.0785M", "7.040M"],
+                                      "decoder": "ft8", "plan_only": True}))
+    plan = ok(p)["result"]
+    assert plan["usable_bandwidth_hz"] == 9_600 and plan["captures"] == 2

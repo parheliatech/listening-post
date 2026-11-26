@@ -167,3 +167,69 @@ def next_slot(src: Source, period_s: float, lead_s: float = 0.5) -> float:
     now = src.clock()
     start = math.ceil((now + lead_s) / period_s) * period_s - lead_s
     return start
+
+
+# ----------------------------------------------------------------------------------- several channels at once
+
+def usable_span(src: Source) -> float:
+    return src.caps.sample_rate * src.caps.usable_fraction
+
+
+def center_for_group(src: Source, ranges: list[tuple[float, float]]) -> int | None:
+    """A source centre that covers every [lo, hi] range at once with the DC spike outside all of them,
+    or None if the group does not fit. Tries the current centre, then gaps between channels, then
+    just outside either end."""
+    half = usable_span(src) / 2
+    lo, hi = min(r[0] for r in ranges), max(r[1] for r in ranges)
+    guard = 2_000 if src.caps.has_dc_spike else 0
+
+    def ok(c: float) -> bool:
+        if c - half > lo or c + half < hi:
+            return False
+        return not guard or all(not (a - guard <= c <= b + guard) for a, b in ranges)
+
+    if not src.caps.retunable:
+        return src.center_hz if ok(src.center_hz) else None
+    cands = [src.center_hz, (lo + hi) / 2]
+    srt = sorted(ranges)
+    for (a0, a1), (b0, b1) in zip(srt, srt[1:]):
+        if b0 - a1 > 2 * guard:
+            cands.append((a1 + b0) / 2)  # DC spike in the gap between two channels
+    cands += [lo - guard - 1_000, hi + guard + 1_000, (lo + hi) / 2 + DC_OFFSET_HZ, (lo + hi) / 2 - DC_OFFSET_HZ]
+    # prefer the centre closest to the middle (least filter roll-off at the edges)
+    for c in sorted(cands, key=lambda c: abs(c - (lo + hi) / 2)):
+        if ok(c):
+            return int(round(c))
+    return None
+
+
+def capture_channels(src: Source, chans: list[tuple[float, float, float]], duration_s: float, *, center: int,
+                     job=None) -> list[Channel]:
+    """One I/Q stream, many channels: chans = [(rf_hz, span_hz, min_rate)]. Every channel gets its
+    own seam-free decimator fed from the same samples, so N signals cost one capture."""
+    if not src.caps.provides_iq:
+        raise CapabilityMissing(f"{src.caps.kind} does not provide I/Q")
+    if center != src.center_hz:
+        src.tune(center)
+    fs = src.caps.sample_rate
+    decs = [StreamDecimator(fs, rf - src.center_hz, max(mr, sp * 1.25)) for rf, sp, mr in chans]
+    total = int(round(duration_s * fs))
+    dmax = max(d.D for d in decs)
+    chunk = max(dmax * 256, int(fs * 0.25) // dmax * dmax)
+    t0 = src.clock()
+    parts: list[list[np.ndarray]] = [[] for _ in decs]
+    clips, got = [], 0
+    for x in src.stream_iq(total, chunk):
+        for d, pl in zip(decs, parts):
+            pl.append(d.feed(x))
+        clips.append(src.last_clip_ratio)
+        got += len(x)
+        if job is not None:
+            job.report(got / total * 0.8, f"capturing {len(chans)} channel(s): {got / fs:.1f}/{duration_s:.1f} s")
+    out = []
+    for (rf, _sp, _mr), d, pl in zip(chans, decs, parts):
+        pl.append(d.flush())
+        bb = np.concatenate(pl)[: int(round(got / d.D))]
+        out.append(Channel(bb, d.out_rate, int(round(rf)), src.center_hz, t0, float(max(clips) if clips else 0.0),
+                           src.gain_db))
+    return out

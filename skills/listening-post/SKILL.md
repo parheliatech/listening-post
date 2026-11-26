@@ -28,7 +28,8 @@ decodes, you interpret. Never state what a signal *is* without a decode or measu
 | `classify_signal(target)` | top-3 modes with matched / mismatched evidence; `unidentified: true` when nothing is confident |
 | `suggest_decoders(target)` | decoders for the classification + band plan, with install state |
 | `decode(target \| st+freq, decoder=auto)` | `ft8`, `cw`, `rtty`, `psk31`, `afsk1200`; auto classifies first; FT8 waits for the next 15 s slot |
-| `survey(st, start, stop, budget_s)` | scan → classify every signal → decode the confident ones → inventory |
+| `decode_many(st, targets \| freqs, plan_only)` | several signals, fewest captures: signals that fit the station's bandwidth share one I/Q stream |
+| `survey(st, start, stop, budget_s)` | scan → classify every signal → decode the confident ones (grouped) → inventory |
 | `compare_stations([st…], start, stop)` | same range on several receivers: who hears what, SNR per station |
 | `correlate_signals([st…])` | same decoded message in the same slot across stations; co-located detections |
 | `listen(st, freq, mode, duration_s)` | WAV in the data dir + level stats |
@@ -53,6 +54,21 @@ decodes, you interpret. Never state what a signal *is* without a decode or measu
 - `possibly_several_signals`: the analysis span held more than one signal (crowded CW): treat features as mixed.
 - Audio-only sources (OpenWebRX) give degraded features; VHF through NFM audio says little about the RF.
 - Continuous 4-FSK 4800 Bd fits P25, YSF and DMR repeaters alike; only a decoder (dsd-fme, not wired yet) settles it.
+
+## Many signals at once: bandwidth vs signal type
+
+Each decode needs an RF span set by its mode: FT8/RTTY/PSK31 about 3.5 kHz on the dial's sideband,
+CW 1 kHz, APRS/NFM ~16 kHz, WFM ~200 kHz. Signals share one capture when their combined span fits
+the station's usable bandwidth (`usable_bandwidth_hz`) with the DC spike kept out of every channel:
+
+- local dongle at 2.4 MS/s: ~1.9 MHz — e.g. the whole 2 m APRS/repeater/simplex area in one capture;
+- KiwiSDR: a 12 kHz I/Q window — only signals within ~9 kHz (an FT8 sub-band and its neighbours);
+- OpenWebRX: one server demodulator — always one signal at a time.
+
+Run `decode_many(..., plan_only: true)` first to see the grouping, each group's RF span and capture
+length, and the time estimate. If signals land in many groups, prefer a wider-band station for them,
+or split them across stations. A group containing FT8 waits for the next 15 s slot and runs at least
+15.5 s, so mixing slotted and unslotted modes makes the unslotted ones wait too.
 
 ## Multi-station
 
