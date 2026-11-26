@@ -195,9 +195,14 @@ def build_server(app: App | None = None) -> tuple[MCPServer, App]:
     @mcp.tool()
     @safe
     def listen(station: str, freq: str | float | None = None, mode: str | None = None, duration_s: float = 10.0,
-               bandwidth: str | float | None = None, wait_s: float | None = None) -> dict[str, Any]:
+               bandwidth: str | float | None = None, transcribe: str = "auto", language: str | None = None,
+               wait_s: float | None = None) -> dict[str, Any]:
         """Record demodulated audio to a WAV in the data directory and report level statistics. Defaults to
-        the station's tuned frequency and mode."""
+        the station's tuned frequency and mode. transcribe: auto (when the audio is speech-like and speech-to-text
+        is installed) | yes | no. Transcripts come from Whisper with voice-activity filtering and a hallucination
+        filter; treat them as machine transcription of radio audio, not verbatim."""
+        if transcribe not in ("auto", "yes", "no"):
+            raise BadParam("transcribe must be auto, yes or no")
         st = S.get(station)
         f = parse_freq(freq) if freq is not None else st.freq_hz
         if f is None:
@@ -214,11 +219,30 @@ def build_server(app: App | None = None) -> tuple[MCPServer, App]:
             path = app.cfg.data_dir / "audio" / f"{st.handle}_{int(f)}_{m}_{time.strftime('%Y%m%dT%H%M%S')}.wav"
             dsp.write_wav(path, audio)
             stats = _audio_stats(audio)
+            extra: dict = {}
+            if transcribe != "no":
+                from listening_post import stt
+                from listening_post.analyze import voice_features
+                vs = voice_features(audio).get("voice_score")
+                extra["voice_score"] = vs
+                if transcribe == "yes" or (vs is not None and vs >= 0.65):
+                    if stt.available():
+                        job.report(0.9, "transcribing")
+                        tr = stt.transcribe(audio, dsp.AUDIO_RATE, language=language)
+                        extra["transcript"] = tr
+                    elif transcribe == "yes":
+                        raise DecoderMissing("speech-to-text is not installed",
+                                             hint="pip install 'listening-post-mcp[stt]'")
+                    else:
+                        extra["transcript_note"] = "speech-like audio; install the stt extra for a transcript"
+            summary = f"{fmt_freq(f)} {m.upper()} {duration_s:.0f}s"
+            if extra.get("transcript", {}).get("text"):
+                summary += f": {extra['transcript']['text'][:100]}"
             ev = app.events.add("recording", station=st.handle, task=st.task, f_center=f, bandwidth=bw,
-                                t_end=time.time(), summary=f"{fmt_freq(f)} {m.upper()} {duration_s:.0f}s",
-                                payload={"path": str(path), "mode": m, "duration_s": duration_s, **stats,
+                                t_end=time.time(), summary=summary,
+                                payload={"path": str(path), "mode": m, "duration_s": duration_s, **stats, **extra,
                                          **({"clip_ratio": ch.clip_ratio} if ch else {})})
-            return {"event": ev, "path": str(path), "freq_hz": f, "mode": m, "duration_s": duration_s, **stats,
+            return {"event": ev, "path": str(path), "freq_hz": f, "mode": m, "duration_s": duration_s, **stats, **extra,
                     **({"clip_ratio": _r(ch.clip_ratio), "overload": ch.clip_ratio > 0.002} if ch else {})}
 
         return app.run_job("listen", {"station": station, "freq": f}, work, wait_s)

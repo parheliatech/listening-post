@@ -27,3 +27,9 @@ KiwiSDR notes: receivers whose operator sets `ext_api_nchans=0` (directory field
 |---|---|---|---|
 | `rtl/fm_band_hops_20261126.npz` | per-hop mean and max-hold PSD (512 bins, 2.4 MS/s, 0.3 s dwell) for 21 hops across 88–108 MHz, with hop centres, gains after clip back-off, clip ratios | local RTL2832U + R820T, indoor antenna, 2026-11-26 16:20 UTC, own recording | ≈36 broadcast FM stations, all on US odd-tenth channels; strong locals forced gain to 0–2.7 dB on 8 hops |
 | `rtl/fm_band_hops_20261126b.npz` | same format, second recording ~20 min later | same dongle and antenna, 2026-11-26 16:40 UTC | 92.9 / 93.7 MHz HD-Radio envelopes with a weak analog 93.3 between them must stay three detections |
+
+## Speech
+
+| Path | What | Source / provenance | Expected |
+|---|---|---|---|
+| `audio/noaa_wx_162400k_20261126T2115Z.wav` | 20 s NFM-demodulated audio, 12 kHz mono s16 | NOAA Weather Radio 162.400 MHz via the local dongle, 2026-11-26 21:15 UTC (US government broadcast, public domain) | Whisper `base` transcribes wind, pressure and the local forecast |
