@@ -36,7 +36,7 @@
 - {name: marine VHF voice, class: analog_voice, voice_mode: [nfm], bw: [4000, 16000], envelope: [constant, on_off], voice: true, bands_mhz: [[156.0, 162.03]]}
 - {name: FRS/GMRS voice, class: analog_voice, voice_mode: [nfm], bw: [4000, 16000], envelope: [constant, on_off], voice: true, bands_mhz: [[462.5, 467.8]]}
 - {name: PMR446 voice, class: analog_voice, voice_mode: [nfm], bw: [4000, 12000], envelope: [constant, on_off], voice: true, bands_mhz: [[446.0, 446.2]]}
-- {name: WFM broadcast, class: analog_voice, voice_mode: [wfm], bw: [60000, 300000], envelope: [constant], bands_mhz: [[65.8, 74], [76, 108]]}
+- {name: WFM broadcast, class: analog_voice, voice_mode: [wfm], bw: [60000, 400000], envelope: [constant, varying], bands_mhz: [[65.8, 74], [76, 108]]}
 - {name: USB voice, class: analog_voice, voice_mode: [usb], bw: [250, 3500], carrier: false, sideband: usb, voice: true,
    bands_mhz: [[10.1, 30], [50, 54], [144, 144.3], [432, 432.3]]}
 - {name: LSB voice, class: analog_voice, voice_mode: [lsb], bw: [250, 3500], carrier: false, sideband: lsb, voice: true, bands_mhz: [[1.8, 10.0]]}
