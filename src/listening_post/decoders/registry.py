@@ -181,7 +181,7 @@ def _build() -> dict[str, Decoder]:
         Decoder("ft8", ["FT8"], "usb", 1500, "stable", "native", slot_s=15.0, min_duration_s=15.5,
                 default_duration_s=15.5, run=_run_ft8,
                 notes="multi-pass with subtraction; 147/206 WSJT-X reference decodes on the ft8_lib set"),
-        Decoder("cw", ["CW"], "cw", 0, "stable", "native", min_duration_s=4, default_duration_s=15, bandwidth_hz=500,
+        Decoder("cw", ["CW"], "cw", 0, "stable", "native", min_duration_s=4, default_duration_s=20, bandwidth_hz=500,
                 run=_run_stream("cw", _mk_cw, cw=True),
                 notes="weak below about −3 dB SNR (2.5 kHz); detector rewrite planned"),
         Decoder("rtty", ["RTTY 45.45/170"], "usb", 2210, "stable", "native", min_duration_s=4, default_duration_s=15,

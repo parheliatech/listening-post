@@ -158,7 +158,8 @@ class KiwiSource(Source):
                                  sample_rate=IQ_RATE_NOMINAL, min_hz=0, max_hz=FULL_SPAN_HZ, usable_fraction=0.8,
                                  public=True, gps_timestamps=True,
                                  notes=["remote public receiver: I/Q is a 12 kHz channel around the tuned frequency",
-                                        "wideband view comes from the 1024-bin waterfall stream (0–30 MHz, zoomable)"])
+                                        "wideband view comes from the 1024-bin waterfall stream (0–30 MHz, zoomable); "
+                                        "a scan briefly holds a second receiver slot for it"])
 
     # lifecycle -------------------------------------------------------------
     def open(self) -> None:
@@ -252,7 +253,10 @@ class KiwiSource(Source):
                         self.sample_rate = float(kv["sample_rate"])
                 elif tag == "SND":
                     self._on_snd(body)
-        except Exception as e:  # surface to any waiting capture, and to the next one
+        except Exception as e:  # surface to any waiting capture, and to the next one, as a typed error
+            if not hasattr(e, "to_dict"):
+                e = UpstreamUnavailable(f"KiwiSDR stream ended: {type(e).__name__}: {e}",
+                                        hint="close and reopen the station; the receiver may have dropped the session")
             self._err = e
             self._ring.fail(e)
         finally:
@@ -306,7 +310,9 @@ class KiwiSource(Source):
         span = FULL_SPAN_HZ / 2**zoom
         cf = (start_hz + stop_hz) / 2
         cf = min(max(cf, span / 2), FULL_SPAN_HZ - span / 2)
-        wf = _KiwiSocket(self.host, self.port, self.secure, "W/F", self.ts, self.password, self.ident)
+        # own session id: a W/F socket sharing the SND id takes the SND stream down with it when closed
+        wf = _KiwiSocket(self.host, self.port, self.secure, "W/F", (self.ts + 1 + int(time.time() * 10) % 100_000) & 0x7FFFFFFF,
+                         self.password, self.ident)
         try:
             for cmd in (f"SET zoom={zoom} cf={cf / 1e3:.3f}", "SET maxdb=0 mindb=-100", "SET wf_speed=4",
                         "SET wf_comp=0", f"SET ident_user={self.ident}"):

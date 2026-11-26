@@ -72,8 +72,9 @@ def spectrum_features(x: np.ndarray, rate: float, span_hz: float | None = None) 
     ps5 = np.convolve(p, np.ones(5) / 5, mode="same")
     above = np.where(ps5 > 10 * floor)[0]
     if len(above):
-        # keep the contiguous-ish cluster around the peak (gaps ≤ 5 % of the capture span)
-        gapmax = max(3, len(p) // 20)
+        # keep the contiguous-ish cluster around the peak: gaps up to 5 % of the span or 250 Hz (weak
+        # SSB speech shows as separate pitch harmonics ~100–200 Hz apart; it is still one signal)
+        gapmax = max(3, len(p) // 20, int(250 / df))
         lo_x = hi_x = peak_i
         for i in above[above < peak_i][::-1]:
             if lo_x - i > gapmax:
@@ -83,7 +84,17 @@ def spectrum_features(x: np.ndarray, rate: float, span_hz: float | None = None) 
             if i - hi_x > gapmax:
                 break
             hi_x = i
-        lo_i, hi_i = min(lo_i, lo_x), max(hi_i, hi_x)
+        # the 99 % band reaching well past the peak's cluster means other signals share the span
+        # (crowded CW segments): measure the peak's own cluster and say so
+        if lo_i < lo_x - 2 * gapmax or hi_i > hi_x + 2 * gapmax:
+            others = True
+            lo_i, hi_i = lo_x, hi_x
+            c = None
+        else:
+            others = False
+            lo_i, hi_i = min(lo_i, lo_x), max(hi_i, hi_x)
+    else:
+        others = False
     band = slice(lo_i, hi_i + 1)
     inband = p[band]
     sig_pow = float(sig[band].sum() * df)
@@ -100,6 +111,14 @@ def spectrum_features(x: np.ndarray, rate: float, span_hz: float | None = None) 
     lower = float(sig[band][f[band] < ref - 2 * df].sum())
     upper = float(sig[band][f[band] > ref + 2 * df].sum())
     asym_db = 10 * math.log10((upper + 1e-30) / (lower + 1e-30)) if (upper + lower) > 0 else 0.0
+    w = sig[band]
+    fb = f[band]
+    if w.sum() > 0:
+        mu = float(np.sum(fb * w) / w.sum())
+        sd = float(np.sqrt(np.sum(w * (fb - mu) ** 2) / w.sum())) + 1e-9
+        skew = float(np.sum(w * (fb - mu) ** 3) / w.sum() / sd**3)
+    else:
+        skew = 0.0
     flat_s = sig[band][sig[band] > 0]
     flatness = float(np.exp(np.mean(np.log(flat_s))) / np.mean(flat_s)) if len(flat_s) > 4 else 0.0
     # distinct spectral peaks ≥ 10 dB above floor with 6 dB prominence
@@ -108,12 +127,14 @@ def spectrum_features(x: np.ndarray, rate: float, span_hz: float | None = None) 
                            distance=max(1, int(20 / df)))
     pk = pk[(pk >= lo_i) & (pk <= hi_i)]
     out.update(occupied=True, centre_offset_hz=_r(centroid, 1), peak_offset_hz=_r(f[peak_i], 1),
-               bw99_hz=_r((int(np.searchsorted(c, 0.995)) - int(np.searchsorted(c, 0.005)) + 1) * df, 1),
+               bw99_hz=_r(((int(np.searchsorted(c, 0.995)) - int(np.searchsorted(c, 0.005)) + 1) * df) if c is not None
+                          else (hi_i - lo_i + 1) * df, 1),
+               **({"other_signals_in_span": True} if others else {}),
                bw_occupied_hz=_r((hi_i - lo_i + 1) * df, 1), bw20_hz=_r((b - a + 1) * df, 1),
                band_hz=[_r(f[lo_i], 1), _r(f[hi_i], 1)], snr_db=_r(10 * math.log10(max(sig_pow, 1e-30) / max(noise_pow, 1e-30)), 1),
                carrier_fraction=_r(carrier_frac), carrier_db=_r(carrier_db, 1), carrier=bool(carrier_frac > 0.25 and carrier_db > 12 and steady >= 0.8),
                carrier_persistence=_r(steady),
-               sideband_asym_db=_r(asym_db, 1), flatness=_r(flatness), spectral_peaks=int(len(pk)),
+               sideband_asym_db=_r(asym_db, 1), skew=_r(skew), flatness=_r(flatness), spectral_peaks=int(len(pk)),
                peak_offsets_hz=[_r(f[i], 1) for i in pk[:12]])
     return out
 
@@ -707,12 +728,12 @@ def candidate_audio_modes(sp: dict, env: dict, fsk: dict) -> list[str]:
     modes = []
     if sp.get("carrier") and abs(sp.get("sideband_asym_db") or 0) < 6:
         modes += ["am", "nfm"]
-    if not sp.get("carrier") and abs(sp.get("sideband_asym_db") or 0) >= 6 and bw <= 4_000:
-        modes.append("usb" if sp["sideband_asym_db"] > 0 else "lsb")
+    if not sp.get("carrier") and bw <= 4_000:
+        modes += ["usb", "lsb"]  # the demodulation that yields speech settles the sideband
     if (env.get("envelope") == "constant" or bw > 6_000) and "nfm" not in modes:
         modes.append("nfm")
     if not modes:
-        modes = ["usb", "nfm", "am"] if bw <= 4_000 else ["nfm", "am"]
+        modes = ["usb", "lsb", "nfm"] if bw <= 4_000 else ["nfm", "am"]
     return modes[:3]
 
 

@@ -44,8 +44,12 @@ def measured(feats: dict) -> dict:
     fr, sym, v = feats.get("frequency", {}), feats.get("symbol", {}), feats.get("voice", {})
     asym = sp.get("sideband_asym_db")
     side = None
-    if asym is not None:
+    if sp.get("carrier") and asym is not None:
         side = "symmetric" if abs(asym) < 4 else ("usb" if asym > 6 else "lsb" if asym < -6 else None)
+    elif sp.get("skew") is not None:
+        # suppressed carrier: speech energy crowds the carrier edge, so the spectrum leans away from it
+        sk = sp["skew"]
+        side = "usb" if sk > 0.25 else "lsb" if sk < -0.25 else "symmetric"
     vs = v.get("voice_score")
     voice = None if vs is None else (True if vs >= VOICE_TRUE else False if vs <= VOICE_FALSE else None)
     tones = fr.get("tones")
@@ -191,17 +195,25 @@ def _score_one(sig: dict, m: dict, freq_hz: float | None) -> dict:
     if sig.get("generic"):  # catch-alls lose ties to a specific mode
         score *= 0.9
     prior = 0.0
+    out_of_band = False
     if freq_hz is not None and sig.get("bands_mhz"):
         f = freq_hz / 1e6
-        inband = any(lo <= f <= hi for lo, hi in sig["bands_mhz"])
-        prior = PRIOR_IN if inband else PRIOR_OUT
+        hits = [(lo, hi) for lo, hi in sig["bands_mhz"] if lo <= f <= hi]
+        inband = bool(hits)
+        out_of_band = not inband
+        # in band: a little more for a narrow allocation (NOAA WX channels beat "anywhere in VHF")
+        prior = (PRIOR_IN + (0.02 if min(hi - lo for lo, hi in hits) < 1.0 else 0.0)) if inband else PRIOR_OUT
         (matched if inband else mismatched).append(f"band plan: {'usual' if inband else 'not usual'} at {f:.4f} MHz")
     return {"name": sig["name"], "class": sig["class"], "feature_score": round(feat, 3), "evidence": round(evidence, 2),
             "score": round(score + prior, 3),
             # a catch-all names a family, not a mode: never a confident identification
-            "confident": bool(not sig.get("generic") and feat >= CONFIDENT and score + prior >= CONFIDENT * 0.75),
+            # far outside the mode's usual bands it can stay a candidate but not an identification
+            # a voice mode is never identified without speech evidence, however well the rest fits
+            "confident": bool(not sig.get("generic") and not out_of_band and feat >= CONFIDENT
+                              and score + prior >= CONFIDENT * 0.75
+                              and (sig.get("voice") is not True or m["voice"] is True)),
             "matched": matched, "mismatched": mismatched, **({"neutral": neutral} if neutral else {}),
-            "decoders": sig.get("decoders", [])}
+            "decoders": sig.get("decoders", []), "_out_of_band": out_of_band, "_generic": bool(sig.get("generic"))}
 
 
 def classify(feats: dict, freq_hz: float | None = None, top: int = 3, priors: dict[str, float] | None = None) -> dict:
@@ -217,12 +229,14 @@ def classify(feats: dict, freq_hz: float | None = None, top: int = 3, priors: di
             if b:
                 r["score"] = round(r["score"] + b, 3)
                 r["matched"].append(f"confirmed decode of this mode nearby (+{b:.2f})")
-    rows.sort(key=lambda r: -r["score"])
+    # in-band modes first: a 433 MHz device topping the list for a 7 MHz signal helps nobody
+    rows.sort(key=lambda r: (r["_out_of_band"], -r["score"]))
     best = rows[0]
-    out = {"candidates": rows[:top], "measured": {k: v for k, v in m.items() if v is not None and k not in ("rate_evaluated", "psk_evaluated")}}
-    confident = [r for r in rows if r["confident"]]
-    if confident and confident[0]["score"] >= best["score"] - 0.15:
-        best = confident[0]
+    out = {"candidates": [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows[:top]], "measured": {k: v for k, v in m.items() if v is not None and k not in ("rate_evaluated", "psk_evaluated")}}
+    # identification: the top row that is neither a catch-all nor far outside its bands, if confident
+    eligible = [r for r in rows if not r["_out_of_band"] and not r["_generic"]]
+    if eligible and eligible[0]["confident"]:
+        best = eligible[0]
         out.update({"class": best["class"], "unidentified": False, "best": best["name"]})
     elif best.get("name", "").startswith("generic"):
         out.update({"class": best["class"], "unidentified": True, "family": best["name"].replace("generic ", ""),

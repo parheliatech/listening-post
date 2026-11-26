@@ -269,7 +269,8 @@ def survey(events: EventStore, st: Station, scan_result: dict, *, budget_s: floa
             inventory.append(row)
             continue
         try:
-            feats = measure(events, t, capture_s=2.0 if s.get("duty", 1) >= 0.6 else 6.0, job=None)
+            # ≥ 4 s: speech pauses make shorter windows unreliable for the voice detector
+            feats = measure(events, t, capture_s=4.0 if s.get("duty", 1) >= 0.6 else 8.0, job=None)
             cls = classify_target(events, t, feats)
         except LPError as e:
             row["error"] = e.to_dict()
@@ -284,19 +285,22 @@ def survey(events: EventStore, st: Station, scan_result: dict, *, budget_s: floa
         row["_cls"] = cls
         inventory.append(row)
     # decode the most confident first
-    ranked = sorted([r for r in inventory if r.get("_cls") and r["_score"] >= CONFIDENT],
-                    key=lambda r: -r["_score"])
+    # decode identified signals, plus unidentified ones sitting on a dial/channel with a decoder (FT8, APRS)
+    ranked = sorted([r for r in inventory if r.get("_cls") and (not r["_cls"]["unidentified"] or
+                     bandplan.decoder_hints(r["freq_hz"], r["bw_hz"], specific_only=True))],
+                    key=lambda r: (r["_cls"]["unidentified"], -r["_score"]))
     tried = 0
     for r in ranked:
         if tried >= decode_top or time.time() > t_end - 2:
             break
-        decs = [registry.REGISTRY[s["decoder"]] for s in suggest(r["_target"], r["_cls"]) if s["runnable"]][:2]
+        tgt = resolve(events, _Stations1(st), r["signal"], st.handle, None)  # re-read: now carries its classification
+        decs = auto_decoders(events, tgt)[0][:2]
         if not decs:
             r["decode"] = "no installed decoder for this mode"
             continue
         if job is not None:
             job.report(0.85, f"decoding {fmt_freq(r['freq_hz'])} with {decs[0].name}")
-        res = run_decoders(events, r["_target"], decs, deadline=t_end - 2)
+        res = run_decoders(events, tgt, decs, deadline=t_end - 2)
         tried += 1
         r["confirmed"] = res["confirmed"]
         if res["confirmed"]:
