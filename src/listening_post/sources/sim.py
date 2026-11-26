@@ -22,13 +22,19 @@ RTL_GAINS = [0.0, 0.9, 1.4, 2.7, 3.7, 7.7, 8.7, 12.5, 14.4, 15.7, 16.6, 19.7, 20
 @dataclass
 class SimSignal:
     freq_hz: float
-    kind: str  # carrier | cw | am | nfm | wfm | usb | lsb | ook
+    kind: str  # carrier | cw | am | nfm | wfm | usb | lsb | ook | fsk | psk | ofdm | chirp
     level_db: float  # antenna-referred power, dB (0 dB tuner gain → dBFS)
     content: str = "tone:1000"  # audio content: tone:<hz> | speech | cw:<text> | rtty:<text> | psk31:<text> | afsk1200 | wav:<path> | silence
     period_s: float = 0.0  # 0 = continuous
     on_s: float = 0.0
     deviation_hz: float = 2500.0  # FM deviation (nfm); wfm uses 75 kHz
     label: str = ""  # ground-truth label for tests
+    # direct digital modulation (kind fsk / psk / ofdm / chirp)
+    symbol_rate: float = 0.0  # fsk/psk symbols per second; chirp: bandwidth Hz
+    levels: int = 2  # fsk tones or psk order; ofdm subcarriers; chirp spreading factor
+    spacing_hz: float = 0.0  # fsk: tone spacing; ofdm: subcarrier spacing
+    cp: float = 0.25  # ofdm cyclic prefix fraction
+    seed: int = 1
     _audio: np.ndarray | None = field(default=None, repr=False)
     _phase: float = field(default=0.0, repr=False)
 
@@ -208,4 +214,75 @@ class SimSource(Source):
             if s.kind == "lsb":
                 c = np.conj(c)
             return amp * gate * c * lo
+        if s.kind in ("fsk", "psk", "ofdm", "chirp"):
+            return amp * gate * _digital(s, t, self.fs) * lo
         raise ValueError(f"unknown sim signal kind {s.kind}")
+
+
+_SYMS: dict[int, np.ndarray] = {}
+
+
+def _symbols(seed: int, idx: np.ndarray, m: int) -> np.ndarray:
+    """Deterministic pseudo-random symbols 0..m-1 for absolute symbol indices."""
+    tab = _SYMS.get(seed)
+    if tab is None:
+        tab = _SYMS[seed] = np.random.default_rng(1000 + seed).integers(0, 1 << 30, 1 << 16)
+    return tab[np.asarray(idx, dtype=np.int64) % len(tab)] % m
+
+
+def _rc_pulse(tau: np.ndarray, alpha: float) -> np.ndarray:
+    """Raised-cosine pulse, tau in symbol periods."""
+    den = 1 - (2 * alpha * tau) ** 2
+    safe = np.abs(den) > 1e-8
+    out = np.sinc(tau) * np.where(safe, np.cos(np.pi * alpha * tau) / np.where(safe, den, 1), np.pi / 4)
+    return out
+
+
+def _digital(s: SimSignal, t: np.ndarray, fs: float) -> np.ndarray:
+    """Complex baseband for direct digital modulations, continuous across captures."""
+    if s.kind == "fsk":
+        # m-level CPFSK; levels symmetric around 0, adjacent tones spacing_hz apart; light smoothing
+        rate, m = s.symbol_rate, s.levels
+        k = np.floor(t * rate).astype(np.int64)
+        lv = _symbols(s.seed, k, m) - (m - 1) / 2
+        f = lv * s.spacing_hz
+        n = max(1, int(fs / rate / 4))
+        if n > 1:
+            f = np.convolve(np.concatenate([np.full(n, f[0]), f]), np.ones(n) / n, mode="same")[n:]
+        ph = s._phase + np.cumsum(2 * np.pi * f / fs)
+        s._phase = float(ph[-1] % (2 * np.pi))
+        return np.exp(1j * ph)
+    if s.kind == "psk":
+        # raised-cosine pulses (α = 0.35) summed over ±4 neighbouring symbols: realistic occupied bandwidth
+        rate, m = s.symbol_rate, s.levels
+        x = t * rate
+        k = np.floor(x).astype(np.int64)
+        frac = x - k
+        rot = np.pi / m if m == 4 else 0.0
+        out = np.zeros(len(t), dtype=np.complex128)
+        for j in range(-4, 5):
+            c = np.exp(1j * (2 * np.pi * _symbols(s.seed, k + j, m) / m + rot))
+            out += c * _rc_pulse(frac - j, 0.35)
+        return out
+    if s.kind == "ofdm":
+        n, df = s.levels, s.spacing_hz
+        tu = 1 / df
+        tsym = tu * (1 + s.cp)
+        k = np.floor(t / tsym).astype(np.int64)
+        tau = t - k * tsym - s.cp * tu  # negative inside the cyclic prefix: periodic extension
+        out = np.zeros(len(t), dtype=np.complex128)
+        for c in range(n):
+            fc = (c - (n - 1) / 2) * df
+            d = np.exp(1j * (np.pi / 2 * _symbols(s.seed + c, k, 4) + np.pi / 4))
+            out += d * np.exp(2j * np.pi * fc * tau)
+        return out / np.sqrt(n)
+    if s.kind == "chirp":
+        bw, sf = s.symbol_rate, s.levels
+        T = (1 << sf) / bw
+        k = np.floor(t / T).astype(np.int64)
+        v = _symbols(s.seed, k, 1 << sf) / (1 << sf)
+        f = -bw / 2 + bw * np.mod((t - k * T) / T + v, 1.0)
+        ph = s._phase + np.cumsum(2 * np.pi * f / fs)
+        s._phase = float(ph[-1] % (2 * np.pi))
+        return np.exp(1j * ph)
+    raise ValueError(s.kind)

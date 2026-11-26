@@ -75,7 +75,7 @@ def choose_center(src: Source, lo_hz: float, hi_hz: float) -> int:
     fs = src.caps.sample_rate
     half = fs * src.caps.usable_fraction / 2
     mid = (lo_hz + hi_hz) / 2
-    guard = 2_000 if src.caps.has_dc_spike else 0
+    guard = max(2_000, 0.15 * (hi_hz - lo_hz)) if src.caps.has_dc_spike else 0  # DC spike + filter skirt
 
     def covers(c: float) -> bool:
         return c - half <= lo_hz and hi_hz <= c + half and not (lo_hz - guard <= c <= hi_hz + guard)

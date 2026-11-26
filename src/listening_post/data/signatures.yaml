@@ -1,0 +1,127 @@
+# Signal signature database (SPEC §4.3). User-extensible: put extra files in $LP_DATA_DIR/signatures/*.yaml.
+#
+# Each entry describes what the feature extractor measures for a mode, not how the mode is defined on
+# paper. All fields except name/class are optional; an absent field is simply not scored.
+#   class        analog_voice | digital_voice | data | cw | carrier | interference
+#   bw           [min, max] occupied bandwidth, Hz
+#   envelope     list of: constant | varying | on_off
+#   carrier      true | false
+#   sideband     usb | lsb | symmetric
+#   voice        true | false        (demodulated audio looks like speech)
+#   voice_mode   demodulations under which the speech appears (am, nfm, wfm, usb, lsb)
+#   tones        [min, max] FSK tones seen in the instantaneous-frequency histogram
+#   shift        [min, max] Hz between the outer tones (2-FSK)
+#   spacing      [min, max] Hz between adjacent tones (M-FSK)
+#   rate         symbol rates, Bd (any match)
+#   psk          PSK order from the x^k line test (2, 4, 8)
+#   ofdm         true; ofdm_spacing [min, max] Hz
+#   chirp        true
+#   audio_tones  tones expected in the demodulated audio, Hz (subcarrier modes)
+#   burst_s      [min, max] burst length; period_s [min, max] burst repetition
+#   burst_envelope  constant | varying   (inside bursts: steady packet vs keyed pulses)
+#   bands_mhz    [[lo, hi], ...] where the mode is normally found (band-plan prior)
+#   decoders     decoder names in preference order (registry names)
+#   generic      true for catch-all entries (score × 0.9 so a specific mode wins ties)
+#   source       reference
+
+- {name: AM broadcast, class: analog_voice, voice_mode: [am], bw: [3000, 12000], envelope: [varying, constant], carrier: true, sideband: symmetric, voice: true,
+   bands_mhz: [[0.15, 0.29], [0.52, 1.71], [2.3, 26.1]], source: ITU-R SM.1138}
+- {name: AM airband voice, class: analog_voice, voice_mode: [am], bw: [2500, 8000], envelope: [varying, constant, on_off], carrier: true, sideband: symmetric, voice: true,
+   bands_mhz: [[118, 137]]}
+- {name: AM CB voice, class: analog_voice, voice_mode: [am], bw: [2500, 8000], carrier: true, sideband: symmetric, voice: true, bands_mhz: [[26.96, 27.41]]}
+- {name: NFM voice, class: analog_voice, voice_mode: [nfm], bw: [2000, 16000], envelope: [constant, on_off], voice: true,
+   bands_mhz: [[29.5, 29.7], [50, 54], [136, 174], [216, 225], [400, 520], [902, 928]]}
+- {name: NOAA weather radio, class: analog_voice, voice_mode: [nfm], bw: [4000, 14000], envelope: [constant], voice: true, bands_mhz: [[162.39, 162.56]]}
+- {name: marine VHF voice, class: analog_voice, voice_mode: [nfm], bw: [4000, 16000], envelope: [constant, on_off], voice: true, bands_mhz: [[156.0, 162.03]]}
+- {name: FRS/GMRS voice, class: analog_voice, voice_mode: [nfm], bw: [4000, 16000], envelope: [constant, on_off], voice: true, bands_mhz: [[462.5, 467.8]]}
+- {name: PMR446 voice, class: analog_voice, voice_mode: [nfm], bw: [4000, 12000], envelope: [constant, on_off], voice: true, bands_mhz: [[446.0, 446.2]]}
+- {name: WFM broadcast, class: analog_voice, voice_mode: [wfm], bw: [60000, 300000], envelope: [constant], bands_mhz: [[65.8, 74], [76, 108]]}
+- {name: USB voice, class: analog_voice, voice_mode: [usb], bw: [600, 3500], carrier: false, sideband: usb, voice: true,
+   bands_mhz: [[10.1, 30], [50, 54], [144, 144.3], [432, 432.3]]}
+- {name: LSB voice, class: analog_voice, voice_mode: [lsb], bw: [600, 3500], carrier: false, sideband: lsb, voice: true, bands_mhz: [[1.8, 10.0]]}
+
+- {name: CW, class: cw, bw: [10, 400], envelope: [on_off], carrier: true,
+   bands_mhz: [[0.13, 0.54], [1.8, 1.84], [3.5, 3.6], [7.0, 7.04], [10.1, 10.13], [14.0, 14.07], [18.068, 18.1], [21.0, 21.07], [24.89, 24.92], [28.0, 28.07], [50.0, 50.1], [144.0, 144.1]],
+   decoders: [cw]}
+- {name: unmodulated carrier, class: carrier, bw: [0, 150], envelope: [constant], carrier: true, voice: false}
+- {name: NDB (keyed tone AM), class: cw, bw: [500, 3000], carrier: true, sideband: symmetric, voice: false, bands_mhz: [[0.19, 0.54]]}
+- {name: WWV/WWVH time signal, class: data, bw: [1000, 12000], carrier: true, sideband: symmetric, bands_mhz: [[2.499, 2.501], [4.999, 5.001], [9.999, 10.001], [14.999, 15.001], [19.999, 20.001]]}
+
+- {name: RTTY 45.45 Bd / 170 Hz, class: data, bw: [200, 600], envelope: [constant], tones: [2, 2], shift: [150, 190], rate: [45.45],
+   bands_mhz: [[3.58, 3.62], [7.025, 7.1], [14.07, 14.1], [21.07, 21.12], [28.07, 28.15]], decoders: [rtty]}
+- {name: RTTY 50 Bd / 450 Hz (DWD weather), class: data, bw: [400, 800], envelope: [constant], tones: [2, 2], shift: [400, 500], rate: [50],
+   bands_mhz: [[0.14, 0.15], [4.58, 4.59], [7.64, 7.65], [10.1, 10.102], [11.03, 11.04], [14.46, 14.47]], decoders: [rtty]}
+- {name: RTTY 75 Bd / 850 Hz, class: data, bw: [800, 1300], envelope: [constant], tones: [2, 2], shift: [780, 900], rate: [75]}
+- {name: SITOR-B / NAVTEX, class: data, bw: [200, 500], envelope: [constant], tones: [2, 2], shift: [150, 190], rate: [100],
+   bands_mhz: [[0.489, 0.491], [0.517, 0.519], [4.209, 4.21]], source: ITU-R M.540}
+- {name: PACTOR I, class: data, bw: [250, 600], envelope: [constant, on_off], tones: [2, 2], shift: [180, 220], rate: [100, 200]}
+- {name: PACTOR II-IV, class: data, bw: [400, 2600], envelope: [varying, on_off], rate: [100], psk: 2}
+- {name: BPSK31, class: data, bw: [30, 160], envelope: [varying], rate: [31.25], psk: 2,
+   bands_mhz: [[3.58, 3.585], [7.035, 7.04], [7.07, 7.075], [10.14, 10.145], [14.07, 14.073], [18.1, 18.103], [21.07, 21.073], [28.12, 28.123]], decoders: [psk31]}
+- {name: BPSK63, class: data, bw: [70, 180], envelope: [varying], rate: [62.5], psk: 2}
+- {name: FT8, class: data, bw: [40, 3200], envelope: [constant, on_off], tones: [1, 8], spacing: [5.5, 7], rate: [6.25], burst_s: [12, 13.5], period_s: [14.5, 15.5],
+   bands_mhz: [[1.84, 1.843], [3.573, 3.576], [5.357, 5.36], [7.074, 7.077], [10.136, 10.139], [14.074, 14.077], [18.1, 18.103], [21.074, 21.077], [24.915, 24.918], [28.074, 28.077], [50.313, 50.316], [144.174, 144.177]],
+   decoders: [ft8]}
+- {name: FT4, class: data, bw: [80, 3200], envelope: [constant, on_off], tones: [1, 4], spacing: [20, 27], rate: [23.4], burst_s: [4.5, 5.5], period_s: [7.3, 7.7],
+   bands_mhz: [[3.575, 3.578], [7.0475, 7.0505], [10.14, 10.143], [14.08, 14.083], [21.14, 21.143], [28.18, 28.183]]}
+- {name: JS8, class: data, bw: [40, 3200], envelope: [constant, on_off], tones: [1, 8], spacing: [5.5, 7], rate: [6.25],
+   bands_mhz: [[3.578, 3.581], [7.078, 7.081], [14.078, 14.081]]}
+- {name: WSPR, class: data, bw: [3, 12], envelope: [constant], tones: [1, 4], spacing: [1.2, 1.7], burst_s: [100, 115], period_s: [115, 125],
+   bands_mhz: [[0.4742, 0.4744], [1.8366, 1.8368], [3.5686, 3.5688], [7.0386, 7.0388], [10.1387, 10.1389], [14.0956, 14.0958], [21.0946, 21.0948], [28.1246, 28.1248]]}
+- {name: Olivia 8/250, class: data, bw: [200, 320], envelope: [constant], tones: [3, 8], spacing: [28, 34], rate: [31.25]}
+- {name: Olivia 16/500, class: data, bw: [420, 600], envelope: [constant], tones: [3, 16], spacing: [28, 34], rate: [31.25]}
+- {name: Olivia 32/1000, class: data, bw: [900, 1150], envelope: [constant], tones: [3, 32], spacing: [28, 34], rate: [31.25]}
+- {name: MFSK16, class: data, bw: [250, 360], envelope: [constant], tones: [3, 16], spacing: [14, 17], rate: [15.6, 16.7]}
+- {name: Feld-Hell, class: data, bw: [200, 450], envelope: [on_off], rate: [122.5, 245]}
+- {name: 2G ALE (MIL-STD-188-141), class: data, bw: [1800, 2300], envelope: [constant], tones: [6, 8], spacing: [230, 270], rate: [125]}
+- {name: STANAG 4285, class: data, bw: [2400, 3200], envelope: [varying], psk: 8, rate: [2400]}
+- {name: MIL-STD-188-110 serial, class: data, bw: [2400, 3200], envelope: [varying], psk: 8, rate: [2400]}
+- {name: HFDL, class: data, bw: [2000, 3000], envelope: [varying, on_off], rate: [1800], bands_mhz: [[2.9, 22.0]]}
+- {name: DRM, class: data, bw: [4500, 20000], envelope: [varying], ofdm: true, ofdm_spacing: [40, 110], bands_mhz: [[0.15, 30]]}
+- {name: HF weatherfax, class: data, bw: [700, 1200], envelope: [constant], tones: [1, 3], shift: [700, 900],
+   bands_mhz: [[3.85, 3.86], [7.88, 7.89], [8.04, 8.05], [10.53, 10.54], [13.88, 13.89]]}
+- {name: SSTV, class: data, bw: [700, 2500], envelope: [constant], audio_tones: [1200, 1500, 2300], voice: false,
+   bands_mhz: [[3.84, 3.85], [7.17, 7.18], [14.22, 14.24], [21.33, 21.35], [28.67, 28.69], [145.79, 145.81]]}
+
+- {name: APRS / AX.25 1200 Bd AFSK, class: data, bw: [4000, 16000], envelope: [constant, on_off], voice: false, audio_tones: [1200, 2200],
+   bands_mhz: [[144.38, 144.40], [144.79, 144.81], [145.82, 145.83], [144.0, 148.0], [430, 440]], decoders: [afsk1200, direwolf, multimon-ng]}
+- {name: EAS / SAME, class: data, bw: [6000, 16000], envelope: [constant], voice: false, audio_tones: [1563, 2083], bands_mhz: [[162.39, 162.56]], decoders: [multimon-ng]}
+- {name: AX.25 9600 Bd G3RUH, class: data, bw: [9000, 20000], envelope: [constant, on_off], tones: [2, 4], rate: [9600], bands_mhz: [[144, 148], [430, 440]]}
+- {name: POCSAG 512, class: data, bw: [8000, 14000], envelope: [constant], tones: [2, 2], shift: [7000, 10500], rate: [512], bands_mhz: [[138, 175], [450, 470], [929, 932]], decoders: [multimon-ng]}
+- {name: POCSAG 1200, class: data, bw: [8000, 14000], envelope: [constant], tones: [2, 2], shift: [7000, 10500], rate: [1200], bands_mhz: [[138, 175], [450, 470], [929, 932]], decoders: [multimon-ng]}
+- {name: POCSAG 2400, class: data, bw: [8000, 16000], envelope: [constant], tones: [2, 2], shift: [7000, 10500], rate: [2400], bands_mhz: [[138, 175], [450, 470], [929, 932]], decoders: [multimon-ng]}
+- {name: FLEX 1600 (2-FSK), class: data, bw: [8000, 14000], envelope: [constant], tones: [2, 2], shift: [8000, 10500], rate: [1600], bands_mhz: [[929, 932]], decoders: [multimon-ng]}
+- {name: FLEX 3200 (4-FSK), class: data, bw: [8000, 14000], envelope: [constant], tones: [4, 4], spacing: [2500, 3500], rate: [1600], bands_mhz: [[929, 932]], decoders: [multimon-ng]}
+- {name: ACARS, class: data, bw: [3000, 8000], carrier: true, envelope: [varying, on_off], audio_tones: [1200, 2400], rate: [2400],
+   bands_mhz: [[129, 132], [136.7, 137]], decoders: [acarsdec]}
+- {name: VDL Mode 2, class: data, bw: [12000, 30000], envelope: [varying, on_off], psk: 8, rate: [10500], bands_mhz: [[136.6, 137.0]], decoders: [dumpvdl2]}
+- {name: AIS, class: data, bw: [9000, 20000], envelope: [on_off, constant], tones: [1, 2], rate: [9600], burst_s: [0.02, 0.03], bands_mhz: [[161.96, 162.04]], decoders: [ais-catcher]}
+- {name: NOAA APT weather satellite, class: data, bw: [25000, 45000], envelope: [constant], audio_tones: [2400], voice: false, bands_mhz: [[137.0, 138.0]]}
+- {name: Meteor LRPT, class: data, bw: [100000, 160000], envelope: [varying], psk: 4, rate: [72000, 80000], bands_mhz: [[137.0, 138.0]]}
+- {name: ADS-B / Mode S, class: data, bw: [1000000, 3000000], envelope: [on_off], burst_s: [0.00005, 0.00013], bands_mhz: [[1089, 1091]], decoders: [readsb]}
+- {name: ISM OOK device, class: data, bw: [1000, 60000], envelope: [on_off], burst_envelope: varying, voice: false, burst_s: [0.005, 2.0],
+   bands_mhz: [[314, 316], [344, 346], [390, 391], [433.05, 434.79], [868, 869], [902, 928]], decoders: [rtl_433]}
+- {name: ISM FSK device, class: data, bw: [5000, 150000], envelope: [on_off, constant], burst_envelope: constant, tones: [2, 2], voice: false, burst_s: [0.002, 1.0],
+   bands_mhz: [[433.05, 434.79], [868, 869], [902, 928]], decoders: [rtl_433]}
+- {name: LoRa, class: data, bw: [7000, 520000], envelope: [varying, constant, on_off], chirp: true, bands_mhz: [[433.05, 434.79], [863, 870], [902, 928]]}
+
+- {name: DMR, class: digital_voice, bw: [6000, 12500], envelope: [on_off], tones: [3, 4], spacing: [1100, 1500], rate: [4800], burst_s: [0.025, 0.032], period_s: [0.055, 0.065],
+   bands_mhz: [[136, 174], [400, 480], [144, 148], [420, 450]], decoders: [dsd-fme]}
+- {name: P25 phase 1 (C4FM), class: digital_voice, bw: [6000, 12500], envelope: [constant], tones: [3, 4], spacing: [1100, 1400], rate: [4800],
+   bands_mhz: [[136, 174], [380, 512], [764, 870]], decoders: [dsd-fme]}
+- {name: P25 phase 2, class: digital_voice, bw: [6000, 12500], envelope: [varying, on_off], psk: 4, rate: [6000], bands_mhz: [[136, 174], [380, 512], [764, 870]], decoders: [dsd-fme]}
+- {name: Yaesu System Fusion (C4FM), class: digital_voice, bw: [6000, 12500], envelope: [constant, on_off], tones: [3, 4], spacing: [1100, 1400], rate: [4800],
+   bands_mhz: [[144, 148], [420, 450]], decoders: [dsd-fme]}
+- {name: NXDN 4800 (6.25 kHz), class: digital_voice, bw: [3000, 6250], envelope: [constant, on_off], tones: [3, 4], spacing: [500, 650], rate: [2400],
+   bands_mhz: [[136, 174], [400, 520]], decoders: [dsd-fme]}
+- {name: NXDN 9600 / dPMR-class 4FSK, class: digital_voice, bw: [6000, 12500], envelope: [constant, on_off], tones: [3, 4], spacing: [1000, 1400], rate: [4800],
+   bands_mhz: [[136, 174], [400, 520]], decoders: [dsd-fme]}
+- {name: dPMR446, class: digital_voice, bw: [3000, 6250], envelope: [constant, on_off], tones: [3, 4], spacing: [500, 650], rate: [2400], bands_mhz: [[446.1, 446.2]], decoders: [dsd-fme]}
+- {name: D-STAR (GMSK 4800), class: digital_voice, bw: [4000, 7000], envelope: [constant], tones: [1, 2], rate: [4800], bands_mhz: [[144, 148], [420, 450], [1240, 1300]], decoders: [dsd-fme]}
+- {name: M17, class: digital_voice, bw: [6000, 10000], envelope: [constant], tones: [3, 4], spacing: [700, 900], rate: [4800], bands_mhz: [[144, 148], [420, 450]]}
+- {name: TETRA, class: digital_voice, bw: [18000, 26000], envelope: [varying], psk: 4, rate: [18000], bands_mhz: [[380, 470]]}
+
+- {name: generic OFDM, class: data, generic: true, bw: [5000, 20000000], envelope: [varying], ofdm: true}
+- {name: generic PSK, class: data, generic: true, bw: [50, 2000000], envelope: [varying], psk: 2}
+- {name: generic 2-FSK, class: data, generic: true, bw: [100, 200000], envelope: [constant, on_off], tones: [2, 2], voice: false}
+- {name: generic 4-FSK, class: data, generic: true, bw: [100, 200000], envelope: [constant, on_off], tones: [4, 4], voice: false}
