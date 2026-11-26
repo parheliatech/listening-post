@@ -62,8 +62,8 @@ ALLOCATIONS: list[tuple[int, int, str, str, str]] = [
 CHANNELS: list[tuple[int, int, str, str | None, str]] = [
     (60_000, 50, "WWVB / MSF time signal", None, ""),
     (77_500, 50, "DCF77 time signal", None, ""),
-    (490_000, 300, "NAVTEX (national)", None, "SITOR-B; AMTOR decoder is experimental"),
-    (518_000, 300, "NAVTEX (international)", None, "SITOR-B; AMTOR decoder is experimental"),
+    (490_000, 300, "NAVTEX (national)", "navtex", "SITOR-B; decoder is experimental (never auto-confirmed)"),
+    (518_000, 300, "NAVTEX (international)", "navtex", "SITOR-B; decoder is experimental (never auto-confirmed)"),
     (2_500_000, 100, "WWV/WWVH time signal", None, "AM"),
     (5_000_000, 100, "WWV/WWVH time signal", None, "AM"),
     (10_000_000, 100, "WWV/WWVH time signal", None, "AM"),

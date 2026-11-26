@@ -52,6 +52,9 @@ class Decoder:
     binary: str | None = None
     install_hint: str | None = None
     notes: str = ""
+    # measured character error rate by SNR (dB in 2.5 kHz) and what it was measured against
+    cer: dict | None = None
+    cer_reference: str | None = None
 
     @property
     def installed(self) -> bool:
@@ -63,8 +66,14 @@ class Decoder:
         return {"name": self.name, "modes": self.modes, "kind": self.kind, "stability": self.stability,
                 "installed": self.installed, "runnable": self.installed and self.run is not None,
                 "input": f"audio {AUDIO_RATE} Hz, {self.demod.upper()}", "slot_s": self.slot_s or None,
-                "install_hint": None if self.installed else self.install_hint, "notes": self.notes or None}
+                "install_hint": None if self.installed else self.install_hint, "notes": self.notes or None,
+                **({"cer_by_snr_db": self.cer, "cer_reference": self.cer_reference} if self.cer else {}),
+                **({"promotion": PROMOTION_RULE} if self.stability == "experimental" else {})}
 
+
+PROMOTION_RULE = ("experimental → stable when CER ≤ 0.05 at −3 dB SNR (2.5 kHz) on an independent reference "
+                  "(off-air recording labelled by a second decoder, or fldigi-generated audio), not only on audio "
+                  "from our own encoder")
 
 # --- validators -------------------------------------------------------------------------------
 
@@ -120,9 +129,74 @@ def _run_stream(name: str, make, *, cw: bool = False):
     return run
 
 
-def _mk_cw(ctx):
-    from listening_post._vendor.omnisdr.dsp.digital_decoder import CwStreamDecoder
-    return CwStreamDecoder(AUDIO_RATE, target_pitch_hz=700)
+def _run_cw(audio: np.ndarray, ctx: dict) -> DecodeResult:
+    from listening_post.decoders import cw
+    r = cw.decode(audio, AUDIO_RATE, pitch=ctx.get("pitch_hz"))
+    ok, note, conf = text_plausibility(r["text"])
+    res = DecodeResult("cw", [{"wpm": r.get("wpm"), "pitch_hz": r.get("pitch_hz")}] if r.get("wpm") else [],
+                       r["text"], ok, note + (f"; {r['wpm']} WPM" if r.get("wpm") else ""), confidence=conf * r["quality"])
+    return res
+
+
+def _run_text(name: str, make, index: int | None = None, post=None):
+    """Vendored stream decoders whose process() returns text (or a tuple holding it)."""
+    def run(audio: np.ndarray, ctx: dict) -> DecodeResult:
+        dec = make(ctx)
+        pk = float(np.percentile(np.abs(audio), 99.5)) if len(audio) else 0.0
+        if pk > 0:
+            audio = (audio * (0.5 / pk)).astype(np.float32)
+        audio = np.concatenate([audio, np.zeros(2 * AUDIO_RATE, dtype=np.float32)])  # flush interleavers
+        out = []
+        for i in range(0, len(audio), 1200):
+            r = dec.process(audio[i:i + 1200])
+            out.append(r[index] if index is not None else r)
+        text = "".join(out).strip()
+        ok, note, conf = text_plausibility(text)
+        msgs = post(text) if post else []
+        if msgs:
+            ok, note = True, f"{len(msgs)} NAVTEX message(s) with ZCZC/NNNN framing; " + note
+        return DecodeResult(name, msgs, text, ok, note, stability="experimental", confidence=conf)
+    return run
+
+
+def _mk_olivia(ctx):
+    from listening_post._vendor.omnisdr.dsp.olivia_decoder import OliviaStreamDecoder
+    d = OliviaStreamDecoder(AUDIO_RATE)
+    if ctx.get("tones") and ctx.get("bandwidth"):
+        d.set_variant(int(ctx["tones"]), int(ctx["bandwidth"]))
+    return d
+
+
+def _mk_amtor(ctx):
+    from listening_post._vendor.omnisdr.dsp.amtor_decoder import AmtorStreamDecoder
+    d = AmtorStreamDecoder(AUDIO_RATE)
+    d.set_variant(ctx.get("variant", "FEC"))
+    return d
+
+
+def _mk_pactor(ctx):
+    from listening_post._vendor.omnisdr.dsp.pactor_decoder import PactorStreamDecoder
+    d = PactorStreamDecoder(AUDIO_RATE)
+    d.set_variant("P1_100" if int(ctx.get("baud", 100)) == 100 else "P1_200")  # PACTOR II–IV are proprietary
+    return d
+
+
+_NAVTEX = re.compile(r"ZCZC\s*([A-Z])([A-Z])(\d\d)\s*(.*?)\s*NNNN", re.S)
+NAVTEX_SUBJECTS = {"A": "navigational warning", "B": "meteorological warning", "C": "ice report",
+                   "D": "search and rescue / piracy", "E": "weather forecast", "F": "pilot service",
+                   "G": "AIS", "H": "LORAN", "J": "GNSS", "K": "other navaid", "L": "navigational warning (additional)",
+                   "V": "special service", "W": "special service", "X": "special service", "Y": "special service",
+                   "Z": "no messages on hand"}
+
+
+def parse_navtex(text: str) -> list[dict]:
+    """NAVTEX messages: ZCZC B1 B2 B3B4 … NNNN (B1 station, B2 subject, B3B4 serial)."""
+    out = []
+    for m in _NAVTEX.finditer(text.upper()):
+        out.append({"station": m.group(1), "subject": m.group(2),
+                    "subject_name": NAVTEX_SUBJECTS.get(m.group(2), "unknown"), "serial": m.group(3),
+                    "body": m.group(4)[:2000]})
+    return out
 
 
 def _mk_rtty(ctx):
@@ -182,14 +256,32 @@ def _build() -> dict[str, Decoder]:
                 default_duration_s=15.5, run=_run_ft8,
                 notes="multi-pass with subtraction; 147/206 WSJT-X reference decodes on the ft8_lib set"),
         Decoder("cw", ["CW"], "cw", 0, "stable", "native", min_duration_s=4, default_duration_s=20, bandwidth_hz=500,
-                run=_run_stream("cw", _mk_cw, cw=True),
-                notes="weak below about −3 dB SNR (2.5 kHz); detector rewrite planned"),
+                run=_run_cw, notes="offline matched-filter decoder, 5–50 WPM search",
+                cer={"0": 0.0, "-6": 0.0, "-9": 0.0, "-12": 0.17}, cer_reference="synthetic Morse, 12/20/30 WPM"),
         Decoder("rtty", ["RTTY 45.45/170"], "usb", 2210, "stable", "native", min_duration_s=4, default_duration_s=15,
-                run=_run_rtty, notes="dial = signal centre − 2210 Hz; both polarities tried"),
+                run=_run_rtty, notes="dial = signal centre − 2210 Hz; both polarities tried",
+                cer={"0": 0.0, "-3": 0.0, "-6": 0.15, "-9": 0.6}, cer_reference="synthetic ITA2"),
         Decoder("psk31", ["BPSK31"], "usb", 1000, "stable", "native", min_duration_s=4, default_duration_s=15,
-                run=_run_stream("psk31", _mk_psk31)),
+                run=_run_stream("psk31", _mk_psk31),
+                cer={"-6": 0.0, "-9": 0.0, "-12": 0.08}, cer_reference="synthetic varicode"),
         Decoder("afsk1200", ["APRS", "AX.25 1200"], "nfm", 0, "stable", "native", min_duration_s=2, default_duration_s=12,
                 bandwidth_hz=12_500, run=_run_afsk1200, notes="Bell 202 + HDLC; frames FCS-checked"),
+    ]
+    regs += [
+        Decoder("olivia", ["Olivia 8/250", "Olivia 16/500", "Olivia 32/1000"], "usb", 1500, "experimental", "native",
+                min_duration_s=10, default_duration_s=30, run=_run_text("olivia", _mk_olivia, index=1),
+                notes="dial = centre − 1500 Hz; variant auto-detected",
+                cer={"8/250": {"-9": 0.0, "-12": 0.0, "-15": 0.12}, "16/500": {"-12": 0.0, "-15": 0.6},
+                     "32/1000": {"-9": 0.0, "-12": 0.25}},
+                cer_reference="audio from the vendored encoder only"),
+        Decoder("navtex", ["SITOR-B", "NAVTEX", "AMTOR-B"], "usb", 1700, "experimental", "native",
+                min_duration_s=10, default_duration_s=60, run=_run_text("navtex", _mk_amtor, post=parse_navtex),
+                notes="dial = centre − 1700 Hz (518 kHz NAVTEX: dial 516.3 kHz); NAVTEX framing parsed",
+                cer={"-3": 0.0, "-6": 0.23, "-9": 0.52}, cer_reference="audio from the vendored encoder only"),
+        Decoder("pactor1", ["PACTOR I"], "usb", 1500, "experimental", "native", min_duration_s=6, default_duration_s=20,
+                run=_run_text("pactor1", _mk_pactor, index=1),
+                notes="PACTOR I only (II–IV are proprietary and not attempted); frames CRC-16 checked",
+                cer={"-3": 0.0, "-6": 0.38, "-9": 1.0}, cer_reference="audio from the vendored encoder only"),
     ]
     regs += [Decoder(n, m, d, 0, "stable", "subprocess", binary=b, install_hint=h,
                      notes="subprocess adapter arrives in Phase 3") for n, m, d, b, h in _SUB]
