@@ -53,6 +53,18 @@ Status: v2 (2026-11-25) · Implements `SPEC.md` v2 · Previous alternatives anal
 - Directory with GPS/TDoA flags + rate-limited pings; OpenWebRX source; offline prefix + HamDB/Callook lookups.
 - **Exit:** acceptance demos 2 and 3 (SPEC §12) pass; dongle + KiwiSDR FT8 slot correlated.
 
+**Status: done 2026-11-26** (one item deferred). 75 tests green offline (~2 min). 23 tools.
+- Classifier on the labelled simulator corpus (19 modes × 3 SNR levels, in CI): 38/38 at ≥ 15 dB, 8/8 at 10–15 dB; misses only below 10 dB (LoRa under the noise floor). Signature database: 66 modes.
+- Demos 2/3 reproduced on the simulator in CI (2 m: NFM voice classified, APRS confirmed by FCS; 40 m: FT8, CW, RTTY confirmed, LSB voice classified).
+- Live: dongle NOAA WX 162.400 → NFM voice; KiwiSDR 40 m survey → AM broadcasters, LSB QSO, FT8 confirmed; OpenWebRX (80 m profile) → 29 FT8 decodes from server audio.
+- Correlation: the dongle cannot reach HF FT8 (24 MHz minimum), so it was shown with two KiwiSDRs (SPEC §12.5 allows that): ZL1ROT and ZL1HEX decoded "CQ YC6HIR NJ91" in the same slot, +12 vs −10 dB, RF within 1 Hz.
+- Findings that change later work:
+  - **Live data broke assumptions the simulator didn't:** 2 s windows miss speech in pauses (now 4 s); a KiwiSDR W/F socket sharing the SND session id tears the I/Q stream down when closed; spectral gaps cannot separate crowded CW from one signal with gaps (2-FSK, speech harmonics), so that case is flagged, not "fixed".
+  - **Symbol-rate lines are full of harmonics** (RTTY character rate, TDMA frames, POCSAG 2×). The rate is the standard rate most lines are low exact multiples of; symbol-synchronous checks only suit synchronous FSK (RTTY's start-stop framing defeats them).
+  - Every classifier change must be checked against per-bucket accuracy, not just the CI floor: a "fix" from the live surveys quietly cost three modes until the floors were tightened.
+  - Silero VAD is not installed (no torch); voice detection is DSP-only for now.
+- **Deferred:** spur-map calibration (terminated-antenna run): it needs the antenna disconnected, which is a manual step → a `calibrate_spurs` tool plus instructions, done when someone can unplug the antenna.
+
 ## Phase 3 — Decoder breadth + quality gate (4–5 days)
 
 - Python 3.12 runtime pin (STT dependencies).
