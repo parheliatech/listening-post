@@ -137,6 +137,14 @@ class RtlTcpSource(Source):
             self._need_settle = True
             return self.gain_db
 
+    def set_ppm(self, ppm: int) -> int:
+        """Crystal correction in whole ppm (librtlsdr corrects both the tuner and the sample rate)."""
+        with self._lock:
+            self._cmd(CMD_PPM, int(ppm) & 0xFFFFFFFF)
+            self.ppm = int(ppm)
+            self._need_settle = True
+            return self.ppm
+
     def settle_samples(self) -> int:
         # rtl_tcp/libusb buffering (−b 4 × 256 KiB) plus PLL settle: ~0.25 s at 2.4 MS/s
         return int(self.fs * 0.25)
@@ -188,6 +196,6 @@ class RtlTcpSource(Source):
 
     def status(self) -> dict:
         d = super().status()
-        d.update(tuner=self.tuner, sample_rate=self.fs, dropped=self._ring.dropped, managed=self.managed,
+        d.update(tuner=self.tuner, sample_rate=self.fs, dropped=self._ring.dropped, managed=self.managed, ppm=self.ppm,
                  reader_alive=bool(self._running))
         return d

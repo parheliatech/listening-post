@@ -12,7 +12,7 @@ import numpy as np
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
-from listening_post import bandplan, capture, correlate, dsp, geo, hunt, tdoa
+from listening_post import bandplan, calibrate, capture, correlate, dsp, geo, hunt, tdoa
 from listening_post.directory import Directory
 from listening_post.lookups import Lookups
 from listening_post import satellites as sats_mod
@@ -139,6 +139,53 @@ def build_server(app: App | None = None) -> tuple[MCPServer, App]:
     def station_status(station: str) -> dict[str, Any]:
         """Capabilities (I/Q vs audio vs wideband FFT, range, gains), source health, GPS, etiquette timers."""
         return S.status(S.get(station))
+
+    @mcp.tool()
+    @safe
+    def station_calibrate(station: str, refs: list[str | float] | None = None, apply: bool = True,
+                          persist: bool = False, wait_s: float | None = None) -> dict[str, Any]:
+        """Measure a local RTL-SDR's crystal error in ppm against known carriers and correct it.
+        refs=None uses North American ATSC TV pilots (falls back to NOAA Weather Radio); otherwise give
+        carrier frequencies you know. apply sets the whole-ppm correction on this station and re-checks
+        the strongest references; persist also writes LP_RTL_PPM to the config file so new stations
+        start corrected. Let the dongle warm up ~10 min first for a stable figure. Returns a job."""
+        st = S.get(station)
+        rf = [parse_freq(r) for r in refs] if refs else None
+
+        def work(job: Job) -> dict:
+            src = st.source
+            with st.lock:
+                before = src.center_hz
+                res = calibrate.measure(src, rf, job=job)
+                if apply:
+                    src.set_ppm(res["recommended_ppm"])
+                    best = sorted((r for r in res["references"] if r["used"] and r["snr_db"]),
+                                  key=lambda r: -r["snr_db"])[:3]
+                    chk = calibrate.measure(src, [r["ref_hz"] for r in best]) if len(best) >= 2 else None
+                    res["applied"] = res["recommended_ppm"]
+                    if chk:
+                        res["check_after_apply_hz"] = [{"ref_hz": r["ref_hz"], "offset_hz": r["offset_hz"]}
+                                                       for r in chk["references"]]
+                if before:
+                    src.tune(before)
+                st.touch()
+            prev = calibrate.history(app.cfg.data_dir, 1)
+            if prev:
+                res["drift_since_last_ppm"] = round(res["ppm"] - prev[-1]["ppm"], 3)
+                res["last_calibrated_at"] = prev[-1]["measured_at"]
+            calibrate.log_history(app.cfg.data_dir, res)
+            if persist:
+                from listening_post.config import CONFIG_FILE
+                calibrate.persist_ppm(CONFIG_FILE, res["recommended_ppm"])
+                app.cfg.rtl_ppm = res["recommended_ppm"]
+                res["persisted_to"] = str(CONFIG_FILE)
+            res["event"] = app.events.add("calibration", station=st.handle, confirmed=res["n_used"] >= 3,
+                                          summary=f"crystal error {res['ppm']:+.2f} ppm from {res['n_used']} refs; "
+                                                  f"set ppm {res['recommended_ppm']}",
+                                          payload={k: v for k, v in res.items() if k != "references"})
+            return res
+
+        return app.run_job("calibrate", {"station": station}, work, wait_s)
 
     # ---------------------------------------------------------------- control
     @mcp.tool()
