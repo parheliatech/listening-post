@@ -38,6 +38,7 @@ def make_source(kind: str, params: dict[str, Any], cfg: Config) -> Source:
     if kind == "rtl_tcp":
         from listening_post.sources.rtl_tcp import RtlTcpSource
         allowed = {"host", "port", "managed", "device_index", "sample_rate", "ppm", "gain_db"}
+        p.setdefault("ppm", cfg.rtl_ppm)
         return RtlTcpSource(rtl_tcp_bin=cfg.rtl_tcp_bin, **{k: v for k, v in p.items() if k in allowed})
     if kind == "kiwisdr":
         from listening_post.sources.kiwisdr import KiwiSource

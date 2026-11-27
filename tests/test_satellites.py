@@ -53,3 +53,18 @@ def test_need_position(app):
 
 
 from test_server import app  # noqa: E402,F401
+
+
+def test_iss_uhf_aprs_downlink_known():
+    from listening_post.satellites import KNOWN
+    d = next(k for k in KNOWN if k["key"] == "iss-aprs-uhf")
+    assert d["freq_hz"] == 437_825_000 and d["decoder"] == "afsk1200"
+
+
+def test_rtl_ppm_default_from_config():
+    from dataclasses import replace
+    from listening_post.config import Config
+    from listening_post.stations import make_source
+    cfg = replace(Config(), rtl_ppm=-3)
+    assert make_source("rtl_tcp", {}, cfg).ppm == -3
+    assert make_source("rtl_tcp", {"ppm": 5}, cfg).ppm == 5

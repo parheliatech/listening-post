@@ -561,7 +561,7 @@ def build_server(app: App | None = None) -> tuple[MCPServer, App]:
     def sat_passes(satellite: str = "iss-aprs", hours: float = 24, min_elev_deg: float = 10,
                    near: str | None = None) -> dict[str, Any]:
         """Upcoming passes (AOS, max elevation, LOS) of a satellite over LP_QTH (or near). satellite: a known
-        downlink key (iss-aprs, iss-voice, so-50, noaa-15, noaa-18, noaa-19, meteor-m2-3) or a Celestrak name.
+        downlink key (iss-aprs, iss-aprs-uhf, iss-voice, so-50, noaa-15, noaa-18, noaa-19, meteor-m2-3) or a Celestrak name.
         TLEs from Celestrak, refreshed at most daily."""
         pos = _need_qth(near)
         try:

@@ -53,6 +53,9 @@ class Config:
     qrz_key: str | None = field(default=_get("QRZ_KEY"), repr=False)  # QRZ XML password; never logged
     dx_callsign: str | None = _get("DX_CALLSIGN")  # required before any DX spot can be posted
     rtl_tcp_bin: str = _get("LP_RTL_TCP", "rtl_tcp")
+    # local dongle's crystal error, applied when station_open doesn't pass params.ppm (measure against a
+    # known carrier: an rtl_tcp offset of +x ppm needs ppm = -x)
+    rtl_ppm: int = int(_env_float("LP_RTL_PPM", 0))
 
     def ensure_dirs(self) -> None:
         for sub in ("", "audio", "iq", "images", "spurmaps"):

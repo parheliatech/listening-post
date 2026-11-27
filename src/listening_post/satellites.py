@@ -21,7 +21,9 @@ C_M_S = 299_792_458.0
 # downlinks worth listening to with an RTL-SDR (name match is case-insensitive substring of the TLE name)
 KNOWN = [
     {"key": "iss-aprs", "match": "ISS (ZARYA)", "freq_hz": 145_825_000, "mode": "nfm", "decoder": "afsk1200",
-     "what": "ISS APRS digipeater (AX.25 1200 Bd)"},
+     "what": "ISS APRS digipeater, VHF (AX.25 1200 Bd; the traditional frequency)"},
+    {"key": "iss-aprs-uhf", "match": "ISS (ZARYA)", "freq_hz": 437_825_000, "mode": "nfm", "decoder": "afsk1200",
+     "what": "ISS APRS, UHF (RS0ISS, Zvezda; reported in use from mid-2026, beacon ~3 min)"},
     {"key": "iss-voice", "match": "ISS (ZARYA)", "freq_hz": 145_800_000, "mode": "nfm", "decoder": None,
      "what": "ISS voice / SSTV downlink"},
     {"key": "so-50", "match": "SAUDISAT 1C", "freq_hz": 436_795_000, "mode": "nfm", "decoder": None, "what": "SO-50 FM repeater"},
