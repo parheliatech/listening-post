@@ -99,6 +99,9 @@ FT8_DIALS = [1_840_000, 3_573_000, 5_357_000, 7_074_000, 10_136_000, 14_074_000,
 FT4_DIALS = [3_575_000, 7_047_500, 10_140_000, 14_080_000, 18_104_000, 21_140_000, 24_919_000, 28_180_000, 50_318_000]
 WSPR_DIALS = [474_200, 1_836_600, 3_568_600, 5_287_200, 7_038_600, 10_138_700, 14_095_600, 18_104_600,
               21_094_600, 24_924_600, 28_124_600, 50_293_000, 144_489_000]
+# JS8Call calling frequencies (USB dial; signals 0–3.5 kHz above, most at 500–2500 Hz)
+JS8_DIALS = [1_842_000, 3_578_000, 7_078_000, 10_130_000, 14_078_000, 18_104_000, 21_078_000, 24_922_000,
+             28_078_000, 50_318_000, 144_178_000]
 PSK31_DIALS = [3_580_000, 7_070_000, 10_142_000, 14_070_000, 18_100_000, 21_070_000, 28_120_000]
 
 
@@ -118,6 +121,14 @@ def ft8_dial_for(freq_hz: float) -> int | None:
     return None
 
 
+def js8_dial_for(freq_hz: float) -> int | None:
+    """Dial of the JS8 window containing `freq_hz` (0–3.5 kHz above the dial)."""
+    for d in JS8_DIALS:
+        if d <= freq_hz <= d + 3_500:
+            return d
+    return None
+
+
 def identify(freq_hz: float) -> dict:
     f = float(freq_hz)
     allocs = [{"name": n, "range_hz": [lo, hi], "usual_modes": m, **({"note": note} if note else {})}
@@ -132,6 +143,10 @@ def identify(freq_hz: float) -> dict:
     wd = wspr_dial_for(f)
     if wd:
         out["wspr"] = {"dial_hz": wd, "audio_hz": int(round(f - wd)), "decoder": "wspr"}
+    jd = js8_dial_for(f)
+    if jd:
+        out["js8"] = {"dial_hz": jd, "audio_hz": int(round(f - jd)), "decoder": "js8",
+                      "note": "JS8Call; Normal 15 s slots (also js8-fast/-turbo/-slow); GPL plugin listening-post-js8"}
     for d in FT4_DIALS:
         if d <= f <= d + 3_200:
             out["ft4"] = {"dial_hz": d, "audio_hz": int(round(f - d)), "note": "FT4 decoder not yet available"}
@@ -154,6 +169,8 @@ def decoder_hints(freq_hz: float, bandwidth_hz: float | None = None, specific_on
         hints.append("ft8")
     if wspr_dial_for(freq_hz):
         hints.append("wspr")
+    if js8_dial_for(freq_hz) and not ft8_dial_for(freq_hz):
+        hints.append("js8")
     for c, tol, _n, dec, _note in CHANNELS:
         if dec and abs(freq_hz - c) <= tol and dec not in hints:
             hints.append(dec)

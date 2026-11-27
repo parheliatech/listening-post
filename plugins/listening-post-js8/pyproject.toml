@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "listening-post-js8"
+version = "0.1.0"
+description = "JS8Call (JS8) decoder plugin for listening-post-mcp"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.11"
+dependencies = ["listening-post-mcp", "numpy"]
+
+[project.entry-points."listening_post.decoders"]
+js8 = "listening_post_js8:decoders"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+listening_post_js8 = ["data/*.gz"]

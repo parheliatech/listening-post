@@ -103,6 +103,10 @@ machine transcription of radio audio: quote them as such.
 - `tdoa_locate` holds slots on several volunteer receivers at once: run it only when asked, and report the 50 %
   region size, not just the best point.
 
+## JS8Call
+
+JS8 decoding is the separate GPL plugin `plugins/listening-post-js8` (`pip install -e` it); the core stays MIT. Decoders `js8` (Normal, 15 s slots), `js8-fast` (10 s), `js8-turbo` (6 s), `js8-slow` (30 s); dials 1.842/3.578/7.078/10.130/14.078/18.104/21.078/24.922/28.078/50.318/144.178 MHz USB. A `decode` returns frames (12-character JS8 frames, CRC-12 checked, with JS8Call's own text); multi-frame messages need consecutive slots — `tools/js8_live.py` records and assembles them over hours. Experimental until checked against JS8Call off-air.
+
 ## Known limits
 
 - CW decodes cleanly to about −9 dB SNR (2.5 kHz); RTTY and NAVTEX to −3 dB; PSK31 to −9 dB.

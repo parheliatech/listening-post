@@ -61,6 +61,8 @@ class Decoder:
     def installed(self) -> bool:
         if self.kind == "native":
             return True
+        if self.kind == "plugin":
+            return self.run is not None
         return self.binary is not None and shutil.which(self.binary) is not None
 
     def info(self) -> dict:
@@ -343,7 +345,25 @@ def _build() -> dict[str, Decoder]:
     return {d.name: d for d in regs}
 
 
-REGISTRY = _build()
+def _plugins(regs: dict[str, Decoder]) -> dict[str, Decoder]:
+    """Decoders from installed plugins (entry point group `listening_post.decoders`), e.g. the
+    GPL-licensed listening-post-js8. A plugin that fails to load is listed, not fatal."""
+    from importlib.metadata import entry_points
+    for ep in entry_points(group="listening_post.decoders"):
+        try:
+            for d in ep.load()():
+                regs.setdefault(d.name, d)
+        except Exception as e:  # noqa: BLE001
+            regs.setdefault(ep.name, Decoder(ep.name, [], "usb", 0, "experimental", "plugin",
+                                             notes=f"plugin failed to load: {type(e).__name__}: {e}"))
+    if "js8" not in regs:
+        regs["js8"] = Decoder("js8", ["JS8 (JS8Call)"], "usb", 1500, "experimental", "plugin",
+                              install_hint="pip install -e plugins/listening-post-js8  (GPL-3.0 plugin)",
+                              notes="JS8Call decoding lives in a separate GPL-licensed plugin")
+    return regs
+
+
+REGISTRY = _plugins(_build())
 
 
 def get(name: str) -> Decoder:
