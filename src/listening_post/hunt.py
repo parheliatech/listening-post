@@ -163,6 +163,8 @@ def suggest(t: Target, classification: dict | None) -> list[dict]:
 # ----------------------------------------------------------------------------------- decode
 
 def dial_for(d: registry.Decoder, f: float) -> float:
+    if d.fixed_dial_hz and abs(f - d.fixed_dial_hz) <= (d.bandwidth_hz or 0) / 2:
+        return d.fixed_dial_hz
     if d.name == "ft8":
         return bandplan.ft8_dial_for(f) or (f - d.dial_offset_hz)
     if d.name == "wspr":
@@ -187,7 +189,8 @@ def run_decoders(events: EventStore, t: Target, decoders: list[registry.Decoder]
                 src.wait_until(capture.next_slot(src, d.slot_s, lead))
             t0 = src.clock()
             if d.demod == "iq":  # the tool demodulates: hand it a channel of raw I/Q
-                ch = capture.capture_channel(src, dial_hz, d.bandwidth_hz or 200_000, dur, min_rate=250_000)
+                ch = capture.capture_channel(src, dial_hz, d.bandwidth_hz or 200_000, dur,
+                                             min_rate=min(d.iq_rate, src.caps.sample_rate))
                 audio, iq_ctx = None, {"iq": ch.bb, "iq_rate": ch.rate, "center_hz": dial_hz}
             else:
                 audio, ch = capture.capture_audio(src, dial_hz, d.demod, dur, bw_hz=d.bandwidth_hz)
@@ -245,7 +248,8 @@ def make_item(t: Target, d: registry.Decoder, alternatives: list[str] | None = N
     dial = dial_for(d, t.freq_hz)
     if d.demod == "iq":
         half = (d.bandwidth_hz or 200_000) / 2
-        return Item(t, d, dial, dial - half, dial + half, 250_000, alternatives or [])
+        return Item(t, d, dial, dial - half, dial + half, min(d.iq_rate, t.station.source.caps.sample_rate),
+                    alternatives or [])
     lo, hi = capture.audio_span(d.demod, d.bandwidth_hz)
     # only the side the demodulator uses (USB: dial … dial + 3.1 kHz), plus a little filter room:
     # on a 12 kHz KiwiSDR window this decides what can share a capture

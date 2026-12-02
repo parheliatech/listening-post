@@ -49,6 +49,9 @@ def _model(name: str):
                 if device == "cuda" and ctranslate2.get_cuda_device_count() == 0:
                     continue
                 m = WhisperModel(name, device=device, compute_type=ctype)
+                # CUDA libraries (cuBLAS, cuDNN) load only on the first inference: try one here, so a GPU
+                # without them falls back to the CPU instead of failing the caller's transcription
+                list(m.transcribe(np.zeros(8_000, dtype=np.float32), language="en", beam_size=1)[0])
                 _models[(name, device)] = m
                 return m
             except Exception as e:  # unsupported GPU, missing CUDA libraries…

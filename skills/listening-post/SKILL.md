@@ -28,7 +28,7 @@ decodes, you interpret. Never state what a signal *is* without a decode or measu
 | `analyze_signal(target=sig-N \| st+freq)` | features: bandwidth, carrier, sideband, envelope, bursts, FSK tones/shift, symbol rate, PSK order, OFDM, chirp, speech (and under which demodulation) |
 | `classify_signal(target)` | top-3 modes with matched / mismatched evidence; `unidentified: true` when nothing is confident |
 | `suggest_decoders(target)` | decoders for the classification + band plan, with install state |
-| `decode(target \| st+freq, decoder=auto)` | stable: `ft8`, `wspr`, `cw`, `rtty`, `psk31`, `afsk1200`, plus `multimon-ng`, `direwolf`, `rtl_433` when installed; experimental: `olivia`, `navtex`, `pactor1`. auto classifies first; FT8 waits for the next 15 s slot, WSPR for the next even minute |
+| `decode(target \| st+freq, decoder=auto)` | stable: `ft8`, `wspr`, `cw`, `rtty`, `psk31`, `afsk1200`, plus `multimon-ng`, `direwolf`, `rtl_433`, `readsb` (ADS-B, 1090 MHz), `ais-catcher` (AIS, 162 MHz), `acarsdec` (ACARS, every channel 130.025–131.725 MHz in one capture), `dumpvdl2` (VDL2, 136.650–136.975 MHz in one capture; each frame gets a `ground_station` field with the station's airport, city and position from a bundled community table) when installed — both decode CPDLC (FAA Data Comm, FANS-1/A, ATN) and ADS-C into an `atc` field with direction, ground station, aircraft and the message elements; experimental: `olivia`, `navtex`, `pactor1`, `dsd-fme` (DMR/P25/NXDN/YSF/D-STAR IDs, never confirms). auto classifies first; FT8 waits for the next 15 s slot, WSPR for the next even minute |
 | `decode_many(st, targets \| freqs, plan_only)` | several signals, fewest captures: signals that fit the station's bandwidth share one I/Q stream |
 | `survey(st, start, stop, budget_s)` | scan → classify every signal → decode the confident ones (grouped) → inventory |
 | `compare_stations([st…], start, stop)` | same range on several receivers: who hears what, SNR per station |
@@ -60,7 +60,7 @@ decodes, you interpret. Never state what a signal *is* without a decode or measu
 - A mode far outside its usual bands can be a candidate but never the identification.
 - `possibly_several_signals`: the analysis span held more than one signal (crowded CW): treat features as mixed.
 - Audio-only sources (OpenWebRX) give degraded features; VHF through NFM audio says little about the RF.
-- Continuous 4-FSK 4800 Bd fits P25, YSF and DMR repeaters alike; only a decoder (dsd-fme, not wired yet) settles it.
+- Continuous 4-FSK 4800 Bd fits P25, YSF and DMR repeaters alike; `decode(decoder=dsd-fme)` can show which (it is experimental: its talkgroup/source IDs are evidence, not a confirmation).
 
 ## Many signals at once: bandwidth vs signal type
 

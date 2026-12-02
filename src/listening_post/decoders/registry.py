@@ -56,6 +56,8 @@ class Decoder:
     # measured character error rate by SNR (dB in 2.5 kHz) and what it was measured against
     cer: dict | None = None
     cer_reference: str | None = None
+    iq_rate: float = 250_000  # demod "iq": the channel rate the tool wants (the station's rate caps it)
+    fixed_dial_hz: float | None = None  # a tool that needs one fixed centre (AIS-catcher: 162.000 MHz)
 
     @property
     def installed(self) -> bool:
@@ -68,7 +70,8 @@ class Decoder:
     def info(self) -> dict:
         return {"name": self.name, "modes": self.modes, "kind": self.kind, "stability": self.stability,
                 "installed": self.installed, "runnable": self.installed and self.run is not None,
-                "input": f"audio {AUDIO_RATE} Hz, {self.demod.upper()}", "slot_s": self.slot_s or None,
+                "input": (f"I/Q {self.iq_rate / 1e3:g} kS/s" if self.demod == "iq"
+                          else f"audio {AUDIO_RATE} Hz, {self.demod.upper()}"), "slot_s": self.slot_s or None,
                 "install_hint": None if self.installed else self.install_hint, "notes": self.notes or None,
                 **({"cer_by_snr_db": self.cer, "cer_reference": self.cer_reference} if self.cer else {}),
                 **({"promotion": PROMOTION_RULE} if self.stability == "experimental" else {})}
@@ -282,13 +285,46 @@ def _run_rtl433(audio, ctx: dict) -> DecodeResult:
     return _ext_result("rtl_433", msgs, "device message(s)")
 
 
-_SUB = [
-    ("dsd-fme", ["DMR", "P25", "NXDN", "D-STAR", "YSF"], "nfm", "dsd-fme", "build from github.com/lwvmobile/dsd-fme"),
-    ("readsb", ["ADS-B"], "iq", "readsb", "build from github.com/wiedehopf/readsb"),
-    ("ais-catcher", ["AIS"], "iq", "AIS-catcher", "build from github.com/jvde-github/AIS-catcher"),
-    ("acarsdec", ["ACARS"], "am", "acarsdec", "build from github.com/TLeconte/acarsdec"),
-    ("dumpvdl2", ["VDL2"], "iq", "dumpvdl2", "build from github.com/szpajder/dumpvdl2"),
-]
+def _need_iq(ctx: dict, name: str) -> None:
+    if ctx.get("iq") is None:
+        raise BadParam(f"{name} needs I/Q (this source provides none)")
+
+
+def _run_readsb(audio, ctx: dict) -> DecodeResult:
+    from listening_post.decoders import external
+    _need_iq(ctx, "readsb")
+    return _ext_result("readsb", external.run_readsb(ctx["iq"], ctx["iq_rate"]), "aircraft")
+
+
+def _run_ais(audio, ctx: dict) -> DecodeResult:
+    from listening_post.decoders import external
+    _need_iq(ctx, "AIS-catcher")
+    return _ext_result("ais-catcher", external.run_ais_catcher(ctx["iq"], ctx["iq_rate"], ctx["center_hz"]), "vessel(s)")
+
+
+def _run_acarsdec(audio, ctx: dict) -> DecodeResult:
+    from listening_post.decoders import external
+    _need_iq(ctx, "acarsdec")
+    return _ext_result("acarsdec", external.run_acarsdec(ctx["iq"], ctx["iq_rate"], ctx["center_hz"]), "ACARS message(s)")
+
+
+def _run_dumpvdl2(audio, ctx: dict) -> DecodeResult:
+    from listening_post.decoders import external
+    _need_iq(ctx, "dumpvdl2")
+    return _ext_result("dumpvdl2", external.run_dumpvdl2(ctx["iq"], ctx["iq_rate"], ctx["center_hz"]), "VDL2 frame(s)")
+
+
+DSD_MODE_FLAGS = {"auto": "-fa", "dmr": "-fs", "p25": "-f1", "p25p2": "-f2", "nxdn48": "-fi", "nxdn96": "-fn",
+                  "ysf": "-fy", "dstar": "-fd", "dpmr": "-fm", "m17": "-fz"}
+
+
+def _run_dsd(audio, ctx: dict) -> DecodeResult:
+    from listening_post.decoders import external
+    _need_iq(ctx, "dsd-fme")
+    flag = DSD_MODE_FLAGS.get(str(ctx.get("protocol", "auto")).lower().replace("-", ""), "-fa")
+    return _ext_result("dsd-fme", external.run_dsd_fme(ctx["iq"], ctx["iq_rate"], flag), "frame(s) with decoded IDs")
+
+
 
 
 def _build() -> dict[str, Decoder]:
@@ -340,8 +376,48 @@ def _build() -> dict[str, Decoder]:
                 install_hint="sudo apt install rtl-433",
                 notes="fed 250 kS/s 8-bit I/Q from the station (no device hand-off); sensors often repeat every 30–60 s"),
     ]
-    regs += [Decoder(n, m, d, 0, "stable", "subprocess", binary=b, install_hint=h,
-                     notes="subprocess adapter arrives in Phase 3") for n, m, d, b, h in _SUB]
+    untested = "parser follows the tool's documented output; not yet run against the real binary here"
+    from listening_post.decoders import external  # rates and fixed centres of the I/Q tools
+    regs += [
+        Decoder("readsb", ["ADS-B", "Mode S"], "iq", 0, "stable", "subprocess", min_duration_s=5, default_duration_s=20,
+                bandwidth_hz=1_900_000, iq_rate=2_400_000, run=_run_readsb, binary="readsb",
+                install_hint="build from github.com/wiedehopf/readsb (make RTLSDR=no is enough: input is a file)",
+                notes="1090 MHz; fed 2.4 MS/s 8-bit I/Q on stdin (--device-type ifile); one entry per aircraft; "
+                      "DF11/17/18 count as checked (CRC-24 with the address in clear). Verified live on an RTL-SDR."),
+        Decoder("ais-catcher", ["AIS"], "iq", 0, "stable", "subprocess", min_duration_s=10, default_duration_s=60,
+                bandwidth_hz=100_000, iq_rate=288_000, fixed_dial_hz=162_000_000, run=_run_ais, binary="AIS-catcher",
+                install_hint="build from github.com/jvde-github/AIS-catcher (cmake; no SDR libraries needed for file input)",
+                notes="captures both channels (161.975 / 162.025 MHz) around 162.000 MHz; 288 kS/s CU8 on stdin; "
+                      "one entry per MMSI; ships report every 2–180 s. Verified with the real binary on a synthetic "
+                      "GMSK burst (no vessels in range of the test station)."),
+        Decoder("acarsdec", ["ACARS", "CPDLC", "ADS-C"], "iq", 0, "stable", "subprocess", min_duration_s=10,
+                default_duration_s=60, bandwidth_hz=external.ACARS_SPAN_HZ, iq_rate=external.ACARS_RATE,
+                fixed_dial_hz=external.ACARS_CENTER_HZ, run=_run_acarsdec, binary="acarsdec",
+                install_hint="build libacars (github.com/szpajder/libacars) first, then github.com/f00b4r0/acarsdec "
+                             "with libcjson (the maintained fork; TLeconte's original has no --iqfile input); without "
+                             "libacars, CPDLC and ADS-C stay undecoded text",
+                notes="one capture around 130.875 MHz decodes every VHF ACARS channel from 130.025 to 131.725 MHz at "
+                      "once (a frequency outside that span is captured on its own with the channels near it); 1.92 MS/s "
+                      "U8 I/Q via --iqfile /dev/stdin; messages reach output only after CRC. FANS-1/A CPDLC (FAA Data "
+                      "Comm, oceanic clearances) and ADS-C reports carried in ACARS are decoded by libacars into an "
+                      "'atc' field. Verified live on an RTL-SDR."),
+        Decoder("dumpvdl2", ["VDL2", "CPDLC", "ADS-C"], "iq", 0, "stable", "subprocess", min_duration_s=10,
+                default_duration_s=60, bandwidth_hz=external.VDL2_SPAN_HZ, iq_rate=external.VDL2_RATE,
+                fixed_dial_hz=external.VDL2_CENTER_HZ, run=_run_dumpvdl2, binary="dumpvdl2",
+                install_hint="build libacars (github.com/szpajder/libacars), then github.com/szpajder/dumpvdl2 "
+                             "(needs glib2)",
+                notes="one capture around 136.8125 MHz decodes every VDL2 channel from 136.650 to 136.975 MHz (136.975 "
+                      "is the common signalling channel); 1.05 MS/s U8 I/Q (--oversample 10); frames pass the HDLC FCS "
+                      "before output. CPDLC (FANS-1/A over ACARS, and ATN B1) and ADS-C are decoded by libacars into an "
+                      "'atc' field; most US Data Comm traffic travels this way. Verified live on an RTL-SDR."),
+        Decoder("dsd-fme", ["DMR", "P25", "NXDN", "D-STAR", "YSF", "dPMR", "M17"], "iq", 0, "experimental", "subprocess",
+                min_duration_s=5, default_duration_s=20, bandwidth_hz=12_500, iq_rate=48_000, run=_run_dsd,
+                binary="dsd-fme", install_hint="build from github.com/lwvmobile/dsd-fme (needs mbelib-forked, itpp, "
+                                               "libsndfile, ncurses, pulseaudio)",
+                notes="fed a 48 kHz flat FM-discriminator WAV; protocol auto-detected (-fa); decodes IDs only, "
+                      "never voice audio. Experimental: console "
+                      "format parsing is unverified, so it cannot confirm an event yet. " + untested),
+    ]
     return {d.name: d for d in regs}
 
 
