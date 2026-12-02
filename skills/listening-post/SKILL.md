@@ -21,7 +21,7 @@ decodes, you interpret. Never state what a signal *is* without a decode or measu
 | Tool | Use |
 |---|---|
 | `station_open(kind, params, task)` | `sim` (synthetic scene), `file` (`{path}`; `.json` sidecar supplies centre/rate), `rtl_tcp` (local dongle; `{gain_db}`), `kiwisdr` (`{url}`), `openwebrx` (`{url}`; audio + FFT of the current profile only), `spyserver` (`{host, port}`; I/Q window inside the server's band), `websdr` (`{url}`; 8 kHz audio only) → `st-N` |
-| `station_calibrate(station, refs?, apply, persist)` | local RTL-SDR crystal error in ppm from ATSC TV pilots (or NOAA WX, or carriers you name); applies the whole-ppm fix, `persist` saves `LP_RTL_PPM`. Job. Warm up ~10 min first; recheck monthly or when a known signal looks off |
+| `station_calibrate(station, refs?, apply, persist)` | local RTL-SDR crystal error in ppm from ATSC TV pilots (or NOAA WX, or carriers you name); applies the whole-ppm fix, `persist` saves it for that dongle only (`LP_RTL_PPM_BY_DONGLE`, keyed `local:<index>` or `<host>:<port>`). Job. Warm up ~10 min first; recheck monthly or when a known signal looks off |
 | `station_status` / `station_list` / `station_close` | capabilities (I/Q vs audio vs FFT, range), health, GPS, public-session timers |
 | `tune(st, freq, mode, bandwidth)`, `set_dsp(st, gain_db \| agc)` | modes AM NFM WFM USB LSB CW IQ; freq as Hz or `'7.074 MHz'`; unsupported DSP fields are listed |
 | `scan_band(st, start, stop, dwell_s)` | signals with `sig-N` handles: centre, `bw99_hz`, SNR, duty, bursts, tags, decoder `hints` |

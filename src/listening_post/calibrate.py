@@ -116,29 +116,46 @@ def measure(src, refs: list[float] | None = None, *, min_snr_db: float = 20, job
 
 def log_history(data_dir: Path, result: dict) -> None:
     keep = {k: result[k] for k in ("measured_at", "ppm", "spread_ppm", "n_used", "recommended_ppm")}
+    keep.update({k: result[k] for k in ("dongle", "tuner") if result.get(k)})
     with open(Path(data_dir) / "calibration.jsonl", "a") as fh:
         fh.write(json.dumps(keep) + "\n")
 
 
-def history(data_dir: Path, limit: int = 20) -> list[dict]:
+def history(data_dir: Path, limit: int = 20, dongle: str | None = None) -> list[dict]:
+    """Most recent calibrations, oldest first; with dongle, only that dongle's (entries logged before
+    per-dongle keys existed have none and are left out)."""
     p = Path(data_dir) / "calibration.jsonl"
     if not p.exists():
         return []
-    return [json.loads(ln) for ln in p.read_text().splitlines()[-limit:] if ln.strip()]
+    rows = [json.loads(ln) for ln in p.read_text().splitlines() if ln.strip()]
+    if dongle is not None:
+        rows = [r for r in rows if r.get("dongle") == dongle]
+    return rows[-limit:]
 
 
-def persist_ppm(config_file: Path, ppm: int) -> None:
-    """Set LP_RTL_PPM in the config file, keeping every other line."""
+def persist_ppm(config_file: Path, ppm: int, dongle: str | None = None) -> None:
+    """Save a ppm in the config file, keeping every other line. With dongle, set that dongle's entry in
+    LP_RTL_PPM_BY_DONGLE (other dongles' entries are kept); without, set the LP_RTL_PPM fallback."""
+    from listening_post.config import format_ppm_map, parse_ppm_map
     p = Path(config_file)
     lines = p.read_text().splitlines() if p.exists() else []
+    name = "LP_RTL_PPM_BY_DONGLE" if dongle else "LP_RTL_PPM"
+
+    def value(old: str | None) -> str:
+        if not dongle:
+            return str(ppm)
+        m = parse_ppm_map(old)
+        m[dongle] = ppm
+        return format_ppm_map(m)
+
     out, done = [], False
     for ln in lines:
-        if ln.strip().startswith("LP_RTL_PPM="):
-            out.append(f"LP_RTL_PPM={ppm}")
+        if ln.strip().startswith(name + "="):
+            out.append(f"{name}={value(ln.split('=', 1)[1].strip().strip(chr(34)).strip(chr(39)))}")
             done = True
         else:
             out.append(ln)
     if not done:
-        out.append(f"LP_RTL_PPM={ppm}")
+        out.append(f"{name}={value(None)}")
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("\n".join(out) + "\n")

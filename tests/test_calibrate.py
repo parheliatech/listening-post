@@ -65,3 +65,25 @@ def test_persist_keeps_other_lines(tmp_path):
     p.write_text("# c\nLP_QTH=DM42\nLP_RTL_PPM=0\n")
     calibrate.persist_ppm(p, -3)
     assert p.read_text() == "# c\nLP_QTH=DM42\nLP_RTL_PPM=-3\n"
+
+
+def test_persist_per_dongle_keeps_other_dongles(tmp_path):
+    p = tmp_path / "config.env"
+    p.write_text("LP_RTL_PPM=-4\nLP_RTL_PPM_BY_DONGLE=192.168.86.113:1234=-4\n")
+    calibrate.persist_ppm(p, 3, dongle="local:0")
+    assert p.read_text() == "LP_RTL_PPM=-4\nLP_RTL_PPM_BY_DONGLE=192.168.86.113:1234=-4,local:0=3\n"
+    calibrate.persist_ppm(p, -5, dongle="192.168.86.113:1234")
+    assert "LP_RTL_PPM_BY_DONGLE=192.168.86.113:1234=-5,local:0=3" in p.read_text()
+    q = tmp_path / "new.env"
+    calibrate.persist_ppm(q, 1, dongle="local:0")
+    assert q.read_text() == "LP_RTL_PPM_BY_DONGLE=local:0=1\n"
+
+
+def test_history_per_dongle(tmp_path):
+    base = {"measured_at": 0, "ppm": 0.0, "spread_ppm": 0.1, "n_used": 3, "recommended_ppm": 0}
+    calibrate.log_history(tmp_path, {**base, "ppm": 1.0})  # pre-per-dongle entry, no key
+    calibrate.log_history(tmp_path, {**base, "ppm": 2.0, "dongle": "local:0", "tuner": "R820T"})
+    calibrate.log_history(tmp_path, {**base, "ppm": 3.0, "dongle": "192.168.86.113:1234"})
+    assert [r["ppm"] for r in calibrate.history(tmp_path, 1, dongle="local:0")] == [2.0]
+    assert calibrate.history(tmp_path, 5, dongle="local:0")[0]["tuner"] == "R820T"
+    assert [r["ppm"] for r in calibrate.history(tmp_path, 5)] == [1.0, 2.0, 3.0]

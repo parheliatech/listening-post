@@ -68,3 +68,20 @@ def test_rtl_ppm_default_from_config():
     cfg = replace(Config(), rtl_ppm=-3)
     assert make_source("rtl_tcp", {}, cfg).ppm == -3
     assert make_source("rtl_tcp", {"ppm": 5}, cfg).ppm == 5
+
+
+def test_rtl_ppm_per_dongle():
+    from dataclasses import replace
+    from listening_post.config import Config, parse_ppm_map
+    from listening_post.stations import make_source
+    m = parse_ppm_map(" 192.168.86.113:1234=-4, local:1=7,junk,bad=x,=2")
+    assert m == {"192.168.86.113:1234": -4, "local:1": 7}
+    cfg = replace(Config(), rtl_ppm=2, rtl_ppm_by_dongle=m)
+    pi = make_source("rtl_tcp", {"managed": False, "host": "192.168.86.113"}, cfg)  # port defaults to 1234
+    assert (pi.ppm, pi.ppm_from, pi.dongle_key) == (-4, "LP_RTL_PPM_BY_DONGLE", "192.168.86.113:1234")
+    loc1 = make_source("rtl_tcp", {"device_index": 1}, cfg)
+    assert (loc1.ppm, loc1.dongle_key) == (7, "local:1")
+    loc0 = make_source("rtl_tcp", {}, cfg)  # not listed: falls back to LP_RTL_PPM
+    assert (loc0.ppm, loc0.ppm_from, loc0.dongle_key) == (2, "LP_RTL_PPM", "local:0")
+    explicit = make_source("rtl_tcp", {"managed": False, "host": "192.168.86.113", "ppm": 0}, cfg)
+    assert (explicit.ppm, explicit.ppm_from) == (0, "params")

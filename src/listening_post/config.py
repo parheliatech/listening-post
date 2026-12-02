@@ -32,6 +32,23 @@ def _get(name: str, default=None):
     return os.environ.get(name, _FILE.get(name, default))
 
 
+def parse_ppm_map(text: str | None) -> dict[str, int]:
+    """'192.168.86.113:1234=-4, local:0=3' -> {'192.168.86.113:1234': -4, 'local:0': 3}. Bad entries are skipped."""
+    out: dict[str, int] = {}
+    for item in (text or "").split(","):
+        key, sep, val = item.strip().rpartition("=")
+        if sep and key.strip():
+            try:
+                out[key.strip()] = int(float(val))
+            except ValueError:
+                pass
+    return out
+
+
+def format_ppm_map(m: dict[str, int]) -> str:
+    return ",".join(f"{k}={v}" for k, v in sorted(m.items()))
+
+
 def _env_float(name: str, default: float) -> float:
     try:
         return float(_get(name, default))
@@ -53,9 +70,18 @@ class Config:
     qrz_key: str | None = field(default=_get("QRZ_KEY"), repr=False)  # QRZ XML password; never logged
     dx_callsign: str | None = _get("DX_CALLSIGN")  # required before any DX spot can be posted
     rtl_tcp_bin: str = _get("LP_RTL_TCP", "rtl_tcp")
-    # local dongle's crystal error, applied when station_open doesn't pass params.ppm (measure against a
-    # known carrier: an rtl_tcp offset of +x ppm needs ppm = -x)
+    # RTL-SDR crystal correction when station_open doesn't pass params.ppm (measure against a known
+    # carrier: an rtl_tcp offset of +x ppm needs ppm = -x). LP_RTL_PPM_BY_DONGLE holds one value per
+    # dongle, keyed by rtl_dongle_key() ("local:<device_index>" or "<host>:<port>"); LP_RTL_PPM is the
+    # fallback for dongles not listed there.
     rtl_ppm: int = int(_env_float("LP_RTL_PPM", 0))
+    rtl_ppm_by_dongle: dict[str, int] = field(default_factory=lambda: parse_ppm_map(_get("LP_RTL_PPM_BY_DONGLE")))
+
+    def ppm_for(self, dongle_key: str) -> tuple[int, str]:
+        """(ppm, where it came from) for a dongle with no explicit params.ppm."""
+        if dongle_key in self.rtl_ppm_by_dongle:
+            return self.rtl_ppm_by_dongle[dongle_key], "LP_RTL_PPM_BY_DONGLE"
+        return self.rtl_ppm, "LP_RTL_PPM"
 
     def ensure_dirs(self) -> None:
         for sub in ("", "audio", "iq", "images", "spurmaps"):

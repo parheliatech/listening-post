@@ -43,6 +43,8 @@ class RtlTcpSource(Source):
         self._running = False
         self._need_settle = True
         self.tuner = "unknown"
+        self.dongle_key: str | None = None  # set by make_source
+        self.ppm_from: str | None = None
         self.caps = Capabilities(kind="rtl_tcp", provides_iq=True, provides_audio=False, provides_wideband_fft=False,
                                  sample_rate=self.fs, min_hz=24_000_000, max_hz=1_766_000_000,
                                  gain_steps_db=RTL_GAINS, has_dc_spike=True,
@@ -197,5 +199,5 @@ class RtlTcpSource(Source):
     def status(self) -> dict:
         d = super().status()
         d.update(tuner=self.tuner, sample_rate=self.fs, dropped=self._ring.dropped, managed=self.managed, ppm=self.ppm,
-                 reader_alive=bool(self._running))
+                 ppm_from=self.ppm_from, dongle=self.dongle_key, reader_alive=bool(self._running))
         return d

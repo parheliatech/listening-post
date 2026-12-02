@@ -16,6 +16,14 @@ from listening_post.sources.base import Source
 KINDS = ("sim", "file", "rtl_tcp", "kiwisdr", "openwebrx", "spyserver", "websdr")
 
 
+def rtl_dongle_key(params: dict) -> str:
+    """Name a physical RTL-SDR for per-dongle settings: 'local:<device_index>' for a dongle on this
+    machine (managed rtl_tcp), '<host>:<port>' for a remote rtl_tcp server."""
+    if params.get("managed", True):
+        return f"local:{int(params.get('device_index', 0))}"
+    return f"{params.get('host', '127.0.0.1')}:{int(params.get('port') or 1234)}"
+
+
 def make_source(kind: str, params: dict[str, Any], cfg: Config) -> Source:
     p = dict(params or {})
     if kind == "sim":
@@ -38,8 +46,14 @@ def make_source(kind: str, params: dict[str, Any], cfg: Config) -> Source:
     if kind == "rtl_tcp":
         from listening_post.sources.rtl_tcp import RtlTcpSource
         allowed = {"host", "port", "managed", "device_index", "sample_rate", "ppm", "gain_db"}
-        p.setdefault("ppm", cfg.rtl_ppm)
-        return RtlTcpSource(rtl_tcp_bin=cfg.rtl_tcp_bin, **{k: v for k, v in p.items() if k in allowed})
+        key = rtl_dongle_key(p)
+        if "ppm" in p:
+            ppm_from = "params"
+        else:
+            p["ppm"], ppm_from = cfg.ppm_for(key)
+        src = RtlTcpSource(rtl_tcp_bin=cfg.rtl_tcp_bin, **{k: v for k, v in p.items() if k in allowed})
+        src.dongle_key, src.ppm_from = key, ppm_from
+        return src
     if kind == "kiwisdr":
         from listening_post.sources.kiwisdr import KiwiSource
         allowed = {"url", "host", "port", "password", "passband_hz"}

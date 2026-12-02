@@ -115,7 +115,8 @@ def build_server(app: App | None = None) -> tuple[MCPServer, App]:
         """Open a station. kind: sim | file | rtl_tcp | kiwisdr | openwebrx | spyserver | websdr.
         params — sim: {sample_rate, seed, noise_db, center_hz}; file: {path, center_hz, sample_rate} (I/Q
         files with a .json sidecar need only path); rtl_tcp: {managed=true, device_index, sample_rate, gain_db,
-        host, port}; kiwisdr: {url | host+port, password}; openwebrx: {url} (audio + profile FFT only);
+        host, port, ppm} (managed=false + host/port for a remote rtl_tcp server; ppm defaults to the dongle's
+        LP_RTL_PPM_BY_DONGLE entry, else LP_RTL_PPM); kiwisdr: {url | host+port, password}; openwebrx: {url} (audio + profile FFT only);
         spyserver: {host, port=5555, min_rate} (I/Q window inside the server's tuned band); websdr: {url}
         (8 kHz audio only). task:
         free-text tag stored with every event."""
@@ -147,8 +148,9 @@ def build_server(app: App | None = None) -> tuple[MCPServer, App]:
         """Measure a local RTL-SDR's crystal error in ppm against known carriers and correct it.
         refs=None uses North American ATSC TV pilots (falls back to NOAA Weather Radio); otherwise give
         carrier frequencies you know. apply sets the whole-ppm correction on this station and re-checks
-        the strongest references; persist also writes LP_RTL_PPM to the config file so new stations
-        start corrected. Let the dongle warm up ~10 min first for a stable figure. Returns a job."""
+        the strongest references; persist saves it for this dongle only (LP_RTL_PPM_BY_DONGLE in the config
+        file, keyed "local:<device_index>" or "<host>:<port>") so its new stations start corrected.
+        Let the dongle warm up ~10 min first for a stable figure. Returns a job."""
         st = S.get(station)
         rf = [parse_freq(r) for r in refs] if refs else None
 
@@ -169,15 +171,21 @@ def build_server(app: App | None = None) -> tuple[MCPServer, App]:
                 if before:
                     src.tune(before)
                 st.touch()
-            prev = calibrate.history(app.cfg.data_dir, 1)
+            dongle = getattr(src, "dongle_key", None)
+            res["dongle"], res["tuner"] = dongle, getattr(src, "tuner", None)
+            prev = calibrate.history(app.cfg.data_dir, 1, dongle=dongle)
             if prev:
                 res["drift_since_last_ppm"] = round(res["ppm"] - prev[-1]["ppm"], 3)
                 res["last_calibrated_at"] = prev[-1]["measured_at"]
             calibrate.log_history(app.cfg.data_dir, res)
             if persist:
                 from listening_post.config import CONFIG_FILE
-                calibrate.persist_ppm(CONFIG_FILE, res["recommended_ppm"])
-                app.cfg.rtl_ppm = res["recommended_ppm"]
+                if dongle:
+                    calibrate.persist_ppm(CONFIG_FILE, res["recommended_ppm"], dongle=dongle)
+                    app.cfg.rtl_ppm_by_dongle[dongle] = res["recommended_ppm"]
+                else:
+                    calibrate.persist_ppm(CONFIG_FILE, res["recommended_ppm"])
+                    app.cfg.rtl_ppm = res["recommended_ppm"]
                 res["persisted_to"] = str(CONFIG_FILE)
             res["event"] = app.events.add("calibration", station=st.handle, confirmed=res["n_used"] >= 3,
                                           summary=f"crystal error {res['ppm']:+.2f} ppm from {res['n_used']} refs; "
