@@ -18,7 +18,7 @@ cfg = Config()
 src = make_source("rtl_tcp", {"gain_db": 40.2}, cfg); src.open()
 try:
     fs = src.caps.sample_rate
-    src.tune(CENTER_RF + 250_000)  # keep the DC spike well away
+    src.tune(CENTER_RF + 150_000)  # DC spike well away; +250 kHz puts V4 upconverter spurs at 28.0694/28.0731 MHz
     dec = StreamDecimator(fs, CENTER_RF - src.center_hz, 24_000)
     rate = dec.out_rate
     chunk = dec.D * int(fs * 0.5 // dec.D)
