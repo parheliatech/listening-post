@@ -45,7 +45,7 @@ def make_source(kind: str, params: dict[str, Any], cfg: Config) -> Source:
                           fmt=p.get("fmt"), loop=bool(p.get("loop", True)))
     if kind == "rtl_tcp":
         from listening_post.sources.rtl_tcp import RtlTcpSource
-        allowed = {"host", "port", "managed", "device_index", "sample_rate", "ppm", "gain_db"}
+        allowed = {"host", "port", "managed", "device_index", "sample_rate", "ppm", "gain_db", "hf"}
         key = rtl_dongle_key(p)
         if "ppm" in p:
             ppm_from = "params"

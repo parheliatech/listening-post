@@ -115,8 +115,9 @@ def build_server(app: App | None = None) -> tuple[MCPServer, App]:
         """Open a station. kind: sim | file | rtl_tcp | kiwisdr | openwebrx | spyserver | websdr.
         params — sim: {sample_rate, seed, noise_db, center_hz}; file: {path, center_hz, sample_rate} (I/Q
         files with a .json sidecar need only path); rtl_tcp: {managed=true, device_index, sample_rate, gain_db,
-        host, port, ppm} (managed=false + host/port for a remote rtl_tcp server; ppm defaults to the dongle's
-        LP_RTL_PPM_BY_DONGLE entry, else LP_RTL_PPM); kiwisdr: {url | host+port, password}; openwebrx: {url} (audio + profile FFT only);
+        host, port, ppm, hf} (managed=false + host/port for a remote rtl_tcp server; ppm defaults to the dongle's
+        LP_RTL_PPM_BY_DONGLE entry, else LP_RTL_PPM; an RTL-SDR Blog V4 (R828D) also covers HF from 0.5 MHz,
+        hf=false turns that off for other R828D dongles); kiwisdr: {url | host+port, password}; openwebrx: {url} (audio + profile FFT only);
         spyserver: {host, port=5555, min_rate} (I/Q window inside the server's tuned band); websdr: {url}
         (8 kHz audio only). task:
         free-text tag stored with every event."""

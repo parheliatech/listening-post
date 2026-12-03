@@ -110,7 +110,7 @@ JS8 decoding is the separate GPL plugin `plugins/listening-post-js8` (`pip insta
 ## Known limits
 
 - CW decodes cleanly to about −9 dB SNR (2.5 kHz); RTTY and NAVTEX to −3 dB; PSK31 to −9 dB.
-- The dongle covers 24–1766 MHz; use KiwiSDR for HF.
+- RTL-SDRs cover 24–1766 MHz; an RTL-SDR Blog V4 (tuner R828D) also covers HF from 0.5 MHz (`hf=false` for other R828D dongles). Otherwise use KiwiSDR for HF. On HF keep gain near 20 dB with an active antenna.
 - The spur map is only the 28.8 MHz harmonic list (no terminated-antenna calibration yet).
 - Strong local FM stations overload the dongle; `scan_band` backs gain off per hop and reports it in `gain_backoffs`.
 - LoRa is detected by dechirping, but not below the noise floor.

@@ -218,7 +218,7 @@ event from that station, which makes `log_search` easier later.
 |---|---|---|---|
 | `sim` | synthetic multi-signal scene | I/Q | `sample_rate`, `seed`, `noise_db`, `center_hz` |
 | `file` | replay a cu8 / cs16 / cf32 I/Q file or a 12 kHz WAV | I/Q or audio | `path` (a `.json` sidecar supplies centre and rate), `center_hz`, `sample_rate`, `fmt`, `loop` |
-| `rtl_tcp` | an RTL-SDR, local or remote | I/Q up to 2.4 MS/s, 24–1766 MHz | see below |
+| `rtl_tcp` | an RTL-SDR, local or remote | I/Q up to 2.4 MS/s, 24–1766 MHz (V4: from 0.5 MHz) | see below |
 | `kiwisdr` | public KiwiSDR (HF, 0–30 MHz) | 12 kHz I/Q with GPS timestamps, audio, wideband waterfall | `url`, or `host` + `port`; `password` |
 | `openwebrx` | public OpenWebRX | audio + FFT of the server's current profile | `url` |
 | `spyserver` | public Airspy SpyServer | I/Q window inside the server's tuned band | `host`, `port` (5555), `min_rate` |
@@ -279,6 +279,21 @@ Notes per kind:
 - **WebSDR** gives 8 kHz audio only.
 - **SpyServer** gives real I/Q, but only inside the band the server owner has tuned; no device
   control unless the server grants it.
+
+### 5.4 HF on an RTL-SDR Blog V4
+
+The V4 has a built-in upconverter that its driver switches in below 28.8 MHz, so it receives HF from
+0.5 MHz with no extra hardware. When the tuner reports itself as an R828D, the station's coverage
+starts at 0.5 MHz instead of 24 MHz, and `scan_band`, `decode`, `survey` and the other tools accept HF
+frequencies. `station_status` notes it under `notes`.
+
+- The host running `rtl_tcp` must use the rtl-sdr-blog driver; the stock librtlsdr does not switch the
+  upconverter.
+- Other dongles with an R828D tuner have no upconverter. Open them with `"hf": false`. Conversely
+  `"hf": true` forces HF coverage on any tuner (e.g. a dongle behind an external upconverter).
+- An HF antenna, especially an amplified active one such as a mini-whip, delivers far more total
+  signal than a VHF antenna. Start around 20 dB gain and watch `last_clip_ratio`: on one V4 with an
+  amplified mini-whip, 19.7 dB was clean on 40 m and 20 m, while 25 dB and up clipped.
 
 ---
 
@@ -371,7 +386,8 @@ and unslotted modes makes the unslotted ones wait too.
 
 ### 7.4 HF digital modes (FT8, WSPR, JS8, CW, RTTY, PSK31)
 
-The dongle starts at 24 MHz, so use a KiwiSDR for HF below that:
+An RTL-SDR Blog V4 covers HF itself (see [§5.4](#54-hf-on-an-rtl-sdr-blog-v4)). Other dongles start at
+24 MHz, so use a KiwiSDR for HF below that:
 
 ```json
 find_receivers(freq="14.074 MHz", free=true)
@@ -627,7 +643,7 @@ Errors come back as a typed code with a hint:
 
 | Code | Means | Usually |
 |---|---|---|
-| `bad_freq` | frequency string not understood, or out of the source's range | check units; the dongle covers 24–1766 MHz |
+| `bad_freq` | frequency string not understood, or out of the source's range | check units; a dongle covers 24–1766 MHz (a V4 from 0.5 MHz) |
 | `bad_param` | a missing or invalid parameter | read the tool's description |
 | `not_found` | unknown handle | the station was closed (public sessions time out) or the handle is from another server run |
 | `source_unsupported` | the receiver kind or its software isn't available | install `rtl_tcp`, check the URL |
@@ -672,7 +688,8 @@ run TDoA only when someone actually wants a location.
 
 ### 12.2 Known technical limits
 
-- The dongle covers 24–1766 MHz; use a KiwiSDR for HF below that.
+- RTL-SDRs cover 24–1766 MHz; an RTL-SDR Blog V4 also covers HF from 0.5 MHz. Otherwise use a KiwiSDR
+  for HF.
 - The spur map is only the 28.8 MHz harmonic list (no terminated-antenna calibration yet).
 - Overlapping adjacent signals (e.g. two FM stations 200 kHz apart) can be detected as one.
 - LoRa is detected by dechirping, but not below the noise floor.

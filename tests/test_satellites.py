@@ -85,3 +85,38 @@ def test_rtl_ppm_per_dongle():
     assert (loc0.ppm, loc0.ppm_from, loc0.dongle_key) == (2, "LP_RTL_PPM", "local:0")
     explicit = make_source("rtl_tcp", {"managed": False, "host": "192.168.86.113", "ppm": 0}, cfg)
     assert (explicit.ppm, explicit.ppm_from) == (0, "params")
+
+
+def _fake_rtl_tcp(tuner: int):
+    """A one-client rtl_tcp server: RTL0 header with the given tuner type, then silence."""
+    import socket, struct, threading
+    srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(1)
+
+    def serve():
+        c, _ = srv.accept()
+        c.sendall(b"RTL0" + struct.pack(">II", tuner, 29))
+        try:
+            while True:
+                c.sendall(bytes([127, 128]) * 16384)
+        except OSError:
+            pass
+        finally:
+            c.close(); srv.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return srv.getsockname()[1]
+
+
+def test_rtl_v4_covers_hf():
+    from listening_post.config import Config
+    from listening_post.stations import make_source
+    cases = [(6, {}, 500_000), (5, {}, 24_000_000), (6, {"hf": False}, 24_000_000), (5, {"hf": True}, 500_000)]
+    for tuner, extra, min_hz in cases:
+        port = _fake_rtl_tcp(tuner)
+        src = make_source("rtl_tcp", {"managed": False, "port": port, **extra}, Config())
+        src.open()
+        try:
+            assert src.caps.min_hz == min_hz, (tuner, extra)
+            assert any("upconverter" in n for n in src.caps.notes) == (min_hz == 500_000)
+        finally:
+            src.close()

@@ -20,6 +20,9 @@ CMD_FREQ, CMD_RATE, CMD_GAIN_MODE, CMD_GAIN, CMD_PPM, CMD_AGC, CMD_DIRECT = 0x01
 _LUT = ((np.arange(256, dtype=np.float32) - 127.5) / 127.5)
 
 
+V4_HF_MIN_HZ = 500_000  # RTL-SDR Blog V4: HF 0.5-28.8 MHz via its upconverter
+
+
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -29,13 +32,14 @@ def _free_port() -> int:
 class RtlTcpSource(Source):
     def __init__(self, host: str = "127.0.0.1", port: int | None = None, managed: bool = True,
                  device_index: int = 0, sample_rate: int = 2_400_000, ppm: int = 0, gain_db: float | None = 2.7,
-                 buffers: int = 4, rtl_tcp_bin: str = "rtl_tcp"):
+                 buffers: int = 4, rtl_tcp_bin: str = "rtl_tcp", hf: bool | None = None):
         super().__init__()
         self.host, self.port, self.managed = host, port, managed
         self.device_index, self.fs, self.ppm = device_index, int(sample_rate), int(ppm)
         self._initial_gain = gain_db
         self._buffers = buffers
         self._bin = rtl_tcp_bin
+        self._hf = hf  # None: HF when the tuner is an R828D (RTL-SDR Blog V4); True/False forces it
         self._proc: subprocess.Popen | None = None
         self._sock: socket.socket | None = None
         self._ring = SampleRing(int(self.fs * 3))
@@ -84,6 +88,13 @@ class RtlTcpSource(Source):
         tuner, ngains = struct.unpack(">II", hdr[4:])
         self.tuner = _TUNERS.get(tuner, f"type {tuner}")
         self.caps.notes.append(f"tuner {self.tuner}")
+        hf = self.tuner == "R828D" if self._hf is None else self._hf
+        if hf:
+            # The RTL-SDR Blog V4 reaches HF through a built-in upconverter that its driver (the rtl-sdr-blog
+            # fork of librtlsdr, on whichever host runs rtl_tcp) switches in below 28.8 MHz.
+            self.caps.min_hz = V4_HF_MIN_HZ
+            self.caps.notes.append("HF from 0.5 MHz through the RTL-SDR Blog V4 upconverter (needs the rtl-sdr-blog "
+                                   "driver on the rtl_tcp host; other R828D dongles: open with hf=false)")
         self._sock.settimeout(2)
         self._running = True
         self._reader = threading.Thread(target=self._read_loop, name="rtl_tcp-reader", daemon=True)
