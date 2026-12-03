@@ -11,7 +11,7 @@ with the measured evidence behind it, and a signal counts as *confirmed* only wh
 structurally valid output (a CRC, an AX.25 frame check, callsign-bearing text).
 
 This guide covers installation, connecting the server to an agent, configuration, the concepts you
-need, everyday workflows, and a reference for all 35 tools. For the design rationale see `SPEC.md`;
+need, everyday workflows, and a reference for all 36 tools. For the design rationale see `SPEC.md`;
 for build history and measured results see `PLANS.md`; the short agent-facing cheat sheet is
 `skills/listening-post/SKILL.md`.
 
