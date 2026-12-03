@@ -18,7 +18,10 @@ cfg = Config()
 src = make_source("rtl_tcp", {"gain_db": 40.2}, cfg); src.open()
 try:
     fs = src.caps.sample_rate
-    src.tune(CENTER_RF + 150_000)  # DC spike well away; +250 kHz puts V4 upconverter spurs at 28.0694/28.0731 MHz
+    # +150 kHz keeps the DC spike well away and the recorded window spur-free on both dongles:
+    # on the V4, +250 kHz put upconverter spurs at 28.0694/28.0731 MHz; on the V3 (checked 2026-12-02)
+    # +50..+250 kHz showed no spurs >8 dB, and only -150 kHz a weak one at 28.0825 MHz.
+    src.tune(CENTER_RF + 150_000)
     dec = StreamDecimator(fs, CENTER_RF - src.center_hz, 24_000)
     rate = dec.out_rate
     chunk = dec.D * int(fs * 0.5 // dec.D)
