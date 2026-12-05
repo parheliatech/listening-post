@@ -49,7 +49,8 @@ for build history and measured results see `PLANS.md`; the short agent-facing ch
 ### 1.2 Install the package
 
 ```bash
-cd ~/Vibe/sdr-mcp
+git clone https://github.com/parheliatech/listening-post.git
+cd listening-post
 python3 -m venv .venv
 .venv/bin/pip install -e .            # core
 .venv/bin/pip install -e '.[stt]'     # optional: speech-to-text in listen (faster-whisper)
@@ -88,10 +89,11 @@ listening-post --transport streamable-http --host 127.0.0.1 --port 8765
 
 ### 2.1 Claude Code
 
-Register it once, for your user, so it is available in every project:
+Register it once, for your user, so it is available in every project. Run this from the repository
+folder, so `$PWD` expands to the absolute path of the install:
 
 ```bash
-claude mcp add -s user listening-post -- ~/Vibe/sdr-mcp/.venv/bin/listening-post
+claude mcp add -s user listening-post -- "$PWD/.venv/bin/listening-post"
 ```
 
 Check with `claude mcp list`. Tools then appear as `mcp__listening-post__station_open` and so on.
@@ -100,10 +102,11 @@ its configuration once, at start-up).
 
 ### 2.2 Hermes Agent and other skill-aware agents
 
-Link the companion skill so the agent knows the hunting loop, etiquette and evidence rules:
+Link the companion skill so the agent knows the hunting loop, etiquette and evidence rules. From the
+repository folder:
 
 ```bash
-ln -s ~/Vibe/sdr-mcp/skills/listening-post ~/.hermes/skills/listening-post
+ln -s "$PWD/skills/listening-post" ~/.hermes/skills/listening-post
 ```
 
 and add the server to the agent's MCP configuration with the same command as above.
