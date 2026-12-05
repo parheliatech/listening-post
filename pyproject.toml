@@ -7,7 +7,7 @@ name = "listening-post-mcp"
 version = "0.0.1"
 description = "MCP server that lets an agent scan bands, classify signals and decode them"
 requires-python = ">=3.12"
-license = "MIT"
+license = "AGPL-3.0-or-later"
 dependencies = [
     "numpy>=1.26",
     "scipy>=1.11",
